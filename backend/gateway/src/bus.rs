@@ -206,7 +206,19 @@ pub fn envelopes_for(
         ));
     }
 
-    if after.balance != before.balance {
+    let positions_changed = kinds.iter().any(|k| {
+        matches!(
+            k,
+            EventKind::PositionOpened { .. }
+                | EventKind::PositionIncreased { .. }
+                | EventKind::PositionReduced { .. }
+                | EventKind::PositionClosed { .. }
+                | EventKind::PendingTriggered { .. }
+                | EventKind::PositionLevelsChanged { .. }
+        )
+    });
+
+    if after.balance != before.balance || positions_changed {
         let reason = balance_reason(kinds, before, after);
         let mut data = serde_json::json!({
             "tenant": who.tenant,
@@ -255,10 +267,18 @@ fn balance_reason(
     if after.closed.len() > before.closed {
         return Some("trade");
     }
-    if kinds
-        .iter()
-        .any(|k| matches!(k, EventKind::CommissionCharged { .. }))
-    {
+    if kinds.iter().any(|k| {
+        matches!(
+            k,
+            EventKind::CommissionCharged { .. }
+                | EventKind::PositionOpened { .. }
+                | EventKind::PositionIncreased { .. }
+                | EventKind::PositionReduced { .. }
+                | EventKind::PositionClosed { .. }
+                | EventKind::PendingTriggered { .. }
+                | EventKind::PositionLevelsChanged { .. }
+        )
+    }) {
         return Some("trade");
     }
     if kinds
@@ -975,6 +995,56 @@ mod tests {
     fn unchanged_balance_produces_no_event() {
         let evs = envelopes_for(&who(3), &before_empty(), &empty_snap(), &[], &known);
         assert!(evs.iter().all(|e| e.event != EV_BALANCE_CHANGED));
+    }
+
+    #[test]
+    fn opening_position_without_balance_change_emits_positions_snapshot() {
+        let mut after = empty_snap();
+        after.positions = vec![Position {
+            id: 1,
+            instrument: 1,
+            side: PosSide::Short,
+            qty: 50_000,
+            entry: 6_900_000,
+            pd: 2,
+            qd: 5,
+            margin: 100_000,
+            sl: None,
+            tp: Some(6_800_000),
+            leverage: 50,
+            fees: Default::default(),
+        }];
+        let evs = envelopes_for(
+            &who(10),
+            &before_empty(),
+            &after,
+            &[EventKind::PositionOpened {
+                id: 1,
+                instrument: 1,
+                side: PosSide::Short,
+                qty: 50_000,
+                entry: 6_900_000,
+                pd: 2,
+                qd: 5,
+                sl: None,
+                tp: Some(6_800_000),
+                lev: 50,
+            }],
+            &known,
+        );
+        let e = evs
+            .iter()
+            .find(|e| e.event == EV_BALANCE_CHANGED)
+            .expect("открытие позиции при нулевой комиссии обязано обновить снимок позиций");
+        assert_eq!(e.data["balanceCents"], serde_json::json!(1_000_000));
+        assert_eq!(e.data["reason"], "trade");
+        assert_eq!(e.data["accountSeq"], serde_json::json!(10));
+        let p = &e.data["positions"][0];
+        assert_eq!(p["symbol"], "BTCUSD");
+        assert_eq!(p["side"], "sell");
+        assert_eq!(p["volume"], serde_json::json!(0.5));
+        assert_eq!(p["entryPrice"], serde_json::json!(69_000.0));
+        assert_eq!(p["takeProfit"], serde_json::json!(68_000.0));
     }
 
     #[test]

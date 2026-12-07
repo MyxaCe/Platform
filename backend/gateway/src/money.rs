@@ -900,24 +900,82 @@ async fn accounts(
             }
         };
         let frozen = trading_frozen(&st, user).await;
-        let b = st.broker.lock().await;
-        let opened = b.has_account(user);
+        let (
+            opened,
+            balance_minor,
+            equity_minor,
+            free_margin_minor,
+            used_margin_minor,
+            mut live_positions,
+            minor_per_unit,
+            leverage,
+            leverage_assigned,
+            leverage_classes,
+            fees,
+        ) = {
+            let b = st.broker.lock().await;
+            let opened = b.has_account(user);
+            let minor_per_unit = b.snapshot(user).profile.currency.minor_per_unit();
+            (
+                opened,
+                b.balance(user),
+                b.equity(user, &m),
+                b.free_margin(user, &m),
+                opened.then(|| b.used_margin(user)),
+                b.positions(user),
+                minor_per_unit,
+                b.account_leverage(user),
+                b.assigned_leverage(user).is_some(),
+                super::classes_dto(&b.account_class_leverage(user)),
+                b.account_fees(user),
+            )
+        };
+        live_positions.sort_by_key(|p| p.id);
+        let dec_num = |raw: i64, decimals: u8| {
+            serde_json::from_str::<serde_json::Value>(&bus::decimal(raw, decimals))
+                .unwrap_or(serde_json::Value::Null)
+        };
+        let positions_dto: Vec<serde_json::Value> = live_positions
+            .iter()
+            .filter_map(|p| {
+                let f = st.catalog_get(p.instrument)?;
+                let mark = m.get(&p.instrument).copied();
+                let unrealized = mark.map(|mk| p.unrealized(mk, minor_per_unit));
+                Some(serde_json::json!({
+                    "id": p.id.to_string(),
+                    "symbol": bus::platform_symbol(&f),
+                    "side": match p.side {
+                        broker::PosSide::Long => "buy",
+                        broker::PosSide::Short => "sell",
+                    },
+                    "volume": dec_num(p.qty, p.qd),
+                    "entry_price": dec_num(p.entry, p.pd),
+                    "mark_price": mark.map(|mk| dec_num(mk, p.pd)),
+                    "unrealized_pnl_minor": unrealized,
+                    "margin_minor": p.margin,
+                    "stop_loss": p.sl.map(|sl| dec_num(sl, p.pd)),
+                    "take_profit": p.tp.map(|tp| dec_num(tp, p.pd)),
+                    "leverage": p.leverage,
+                }))
+            })
+            .collect();
         out.push(serde_json::json!({
             "account_kind": kind.tag(),
             "account_id": bus::account_uuid(&tenant, &sub, kind),
             "opened": opened,
             "currency": CURRENCY,
-            "balance_minor": b.balance(user),
-            "equity_minor": b.equity(user, &m),
-            "free_margin_minor": b.free_margin(user, &m),
-            "used_margin_minor": opened.then(|| b.used_margin(user)),
-            "open_positions": b.positions(user).len(),
+            "balance_minor": balance_minor,
+            "equity_minor": equity_minor,
+            "free_margin_minor": free_margin_minor,
+            "used_margin_minor": used_margin_minor,
+            "open_positions": live_positions.len(),
+            "positions": positions_dto,
             "trading_frozen": frozen,
-            "leverage": b.account_leverage(user),
-            "leverage_assigned": b.assigned_leverage(user).is_some(),
-            "leverage_classes": super::classes_dto(&b.account_class_leverage(user)),
-            "markup_bps": b.account_fees(user).markup_bps,
-            "commission_bps": b.account_fees(user).commission_bps,
+            "leverage": leverage,
+            "leverage_assigned": leverage_assigned,
+            "leverage_classes": leverage_classes,
+            "markup_bps": fees.markup_bps,
+            "commission_bps": fees.commission_bps,
         }));
     }
     (
@@ -1799,6 +1857,69 @@ mod tests {
         }
         let (s, _) = get(&app, &accounts_uri(), None).await;
         assert_eq!(s, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn accounts_returns_live_open_positions_with_mark_and_unrealized_pnl() {
+        let store = linked();
+        let st = state_with(store.clone(), Some(TOKEN));
+        let app = router(st.clone());
+
+        let (s, dep) = call(
+            &app,
+            &uri("deposit"),
+            Some(TOKEN),
+            body(1_000_000, "tx-live-pos"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{dep}");
+        let real = store
+            .find_account(TENANT, SUB, AccountKind::Real)
+            .await
+            .unwrap()
+            .expect("реальный счёт");
+
+        price(&st, 1, 5_000_000).await;
+        with_account(&st, real, Origin::Client, |b| {
+            let mut m = HashMap::new();
+            m.insert(1, 5_000_000);
+            b.open(
+                real,
+                &m,
+                1,
+                broker::PosSide::Long,
+                10_000,
+                5_000_000,
+                2,
+                5,
+                None,
+                Some(5_500_000),
+            )
+            .map(|_| ())
+            .map_err(|e| err(StatusCode::BAD_REQUEST, &format!("{e:?}")))
+        })
+        .await
+        .expect("позиция открыта");
+
+        price(&st, 1, 5_100_000).await;
+        let (s, v) = get(&app, &accounts_uri(), Some(TOKEN)).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let real_dto = v["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["account_kind"] == "real")
+            .unwrap();
+        assert_eq!(real_dto["open_positions"], 1);
+        let pos = &real_dto["positions"][0];
+        assert_eq!(pos["symbol"], "BTCUSD");
+        assert_eq!(pos["side"], "buy");
+        assert_eq!(pos["volume"], serde_json::json!(0.1));
+        assert_eq!(pos["entry_price"], serde_json::json!(50_000.0));
+        assert_eq!(pos["mark_price"], serde_json::json!(51_000.0));
+        assert_eq!(pos["unrealized_pnl_minor"], serde_json::json!(10_000));
+        assert_eq!(pos["take_profit"], serde_json::json!(55_000.0));
+        assert!(pos["stop_loss"].is_null());
     }
 
     #[tokio::test]

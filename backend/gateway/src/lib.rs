@@ -4170,9 +4170,21 @@ mod bus_wiring_tests {
             names.iter().any(|n| n == bus::EV_ACCOUNT_OPENED),
             "счёт заведён, событие обязано быть: {names:?}"
         );
-        assert!(
-            !names.iter().any(|n| n == bus::EV_BALANCE_CHANGED),
-            "заведение — не изменение остатка: {names:?}"
+        let balances = of_kind(&all, bus::EV_BALANCE_CHANGED);
+        assert_eq!(
+            balances.len(),
+            1,
+            "открытие позиции при нулевой комиссии шлёт снимок позиций: {names:?}"
+        );
+        assert_eq!(
+            balances[0]["data"]["balanceCents"],
+            serde_json::json!(77_700),
+            "заведение не меняет остаток относительно настройки CMS: {balances:?}"
+        );
+        assert_eq!(
+            balances[0]["data"]["positions"].as_array().map(|a| a.len()),
+            Some(1),
+            "снимок несёт открытую позицию: {balances:?}"
         );
     }
 
@@ -4285,8 +4297,22 @@ mod bus_wiring_tests {
         assert_eq!(trades[0]["version"], bus::EVENT_VERSION);
 
         let balances = of_kind(&all, bus::EV_BALANCE_CHANGED);
-        assert_eq!(balances.len(), 1, "изменение остатка обязано уехать");
-        assert_eq!(balances[0]["data"]["reason"], "trade");
+        assert_eq!(
+            balances.len(),
+            2,
+            "снимок на открытии + изменение остатка на закрытии: {balances:?}"
+        );
+        assert_eq!(
+            balances[0]["data"]["positions"].as_array().map(|a| a.len()),
+            Some(1),
+            "на открытии снимок несёт позицию"
+        );
+        assert_eq!(
+            balances[1]["data"]["positions"].as_array().map(|a| a.len()),
+            Some(0),
+            "после стоп-лосса открытых позиций нет"
+        );
+        assert_eq!(balances[1]["data"]["reason"], "trade");
     }
 
     #[tokio::test]
@@ -4549,8 +4575,8 @@ mod bus_wiring_tests {
         let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(v["bus"], false, "в тестах шина не настроена, и это видно");
         assert_eq!(
-            v["outbox_pending"], 1,
-            "и видно, сколько ждёт отправки: {v}"
+            v["outbox_pending"], 2,
+            "и видно, сколько ждёт отправки (account.opened + снимок позиции): {v}"
         );
         assert_eq!(
             v["shared_account"], true,
