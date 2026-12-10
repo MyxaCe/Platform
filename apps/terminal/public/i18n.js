@@ -1399,6 +1399,7 @@
       market_closed: 'Рынок по этому инструменту закрыт — рыночные ордера и закрытие позиций недоступны до открытия. Лимитный ордер поставить можно, он дождётся открытия.',
       market_halted: 'Торги по этому инструменту приостановлены поставщиком цен — рыночные ордера и закрытие позиций сейчас недоступны.',
       instrument_close_only: 'Инструмент в режиме «только закрытие»: новые позиции и ордера не принимаются. Закрывать открытые позиции можно.',
+      no_conversion_rate: 'Курс пересчёта валюты котировки в USD ещё не пришёл — повторите попытку через пару секунд.',
     },
     de: {
       instrument_not_allowed: 'Dieses Instrument ist auf dieser Website nicht verfügbar',
@@ -1420,6 +1421,7 @@
       market_closed: 'Der Markt für dieses Instrument ist geschlossen — Marktorders und das Schließen von Positionen sind bis zur Öffnung nicht möglich. Eine Limit-Order kann platziert werden und wartet auf die Öffnung.',
       market_halted: 'Der Handel mit diesem Instrument wurde vom Preisanbieter ausgesetzt — Marktorders und das Schließen von Positionen sind derzeit nicht möglich.',
       instrument_close_only: 'Dieses Instrument ist nur zum Schließen freigegeben: neue Positionen und Orders werden nicht angenommen. Bestehende Positionen können Sie weiterhin schließen.',
+      no_conversion_rate: 'Der Umrechnungskurs für die Notierungswährung in USD liegt noch nicht vor — bitte versuchen Sie es in einem Moment erneut.',
     },
     fr: {
       instrument_not_allowed: 'Cet instrument n\'est pas disponible sur ce site',
@@ -1441,6 +1443,7 @@
       market_closed: 'Le marché de cet instrument est fermé — les ordres au marché et la clôture des positions sont indisponibles jusqu\'à l\'ouverture. Un ordre limite peut être placé et attendra l\'ouverture.',
       market_halted: 'La cotation de cet instrument est suspendue par le fournisseur de prix — les ordres au marché et la clôture des positions sont indisponibles pour le moment.',
       instrument_close_only: 'Cet instrument est en clôture seule : les nouvelles positions et les nouveaux ordres ne sont pas acceptés. Vous pouvez toujours clôturer les positions existantes.',
+      no_conversion_rate: 'Le taux de conversion vers l\'USD n\'est pas encore disponible pour cette paire — veuillez réessayer dans un instant.',
     },
     es: {
       instrument_not_allowed: 'Este instrumento no está disponible en este sitio',
@@ -1462,6 +1465,7 @@
       market_closed: 'El mercado de este instrumento está cerrado — las órdenes a mercado y el cierre de posiciones no están disponibles hasta la apertura. Puede colocar una orden límite, que esperará a la apertura.',
       market_halted: 'La negociación de este instrumento está suspendida por el proveedor de precios — las órdenes a mercado y el cierre de posiciones no están disponibles por ahora.',
       instrument_close_only: 'Este instrumento solo admite cierre: no se aceptan nuevas posiciones ni órdenes. Puede seguir cerrando las posiciones existentes.',
+      no_conversion_rate: 'El tipo de cambio a USD para este par aún no está disponible — inténtelo de nuevo en un momento.',
     },
   };
   const REJECT_RU = REJECT.ru;

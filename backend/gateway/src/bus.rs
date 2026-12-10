@@ -942,6 +942,7 @@ mod tests {
             tp: None,
             leverage: 1,
             fees: Default::default(),
+            entry_rate: broker::QuoteRate::ONE,
         }];
         let evs = envelopes_for(&who(9), &before_empty(), &after, &[], &known);
         let e = evs
@@ -977,6 +978,7 @@ mod tests {
             tp: None,
             leverage: 1,
             fees: Default::default(),
+            entry_rate: broker::QuoteRate::ONE,
         }];
         let evs = envelopes_for(&who(9), &before_empty(), &after, &[], &known);
         let e = evs.iter().find(|e| e.event == EV_BALANCE_CHANGED).unwrap();
@@ -1013,6 +1015,7 @@ mod tests {
             tp: Some(6_800_000),
             leverage: 50,
             fees: Default::default(),
+            entry_rate: broker::QuoteRate::ONE,
         }];
         let evs = envelopes_for(
             &who(10),
@@ -1029,6 +1032,7 @@ mod tests {
                 sl: None,
                 tp: Some(6_800_000),
                 lev: 50,
+                conv: broker::QuoteRate::ONE,
             }],
             &known,
         );

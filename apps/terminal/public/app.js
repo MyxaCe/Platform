@@ -879,12 +879,14 @@ document.getElementById('shares').addEventListener('click', (e) => {
   const lev = Tariff.leverageFor(a, it);
   if (!b || !it || !a || !(a.free_margin > 0) || !lev) return;
   const p = priceOrNull(it);
-  if (p === null) return;
+  const conv = quoteConv(it);
+  if (p === null || conv === null) return;
+  const usdPrice = p * conv;
   const usdAmount = (a.free_margin / 100) * lev * (+b.dataset.share / 100);
   const inp = /** @type {HTMLInputElement} */ (document.getElementById('lot'));
   if (sizeUnit === 'usd') inp.value = usdAmount.toFixed(0);
-  else if (Sizing.contract(it)) inp.value = Sizing.toLots(it, Sizing.fromUnits(it, usdAmount / p)).toFixed(Sizing.lotDecimals(it));
-  else inp.value = (Math.floor((usdAmount / p) * qscale(it.id)) / qscale(it.id)).toFixed(qdec(it.id));
+  else if (Sizing.contract(it)) inp.value = Sizing.toLots(it, Sizing.fromUnits(it, usdAmount / usdPrice)).toFixed(Sizing.lotDecimals(it));
+  else inp.value = (Math.floor((usdAmount / usdPrice) * qscale(it.id)) / qscale(it.id)).toFixed(qdec(it.id));
   updateSizeEq();
 });
 document.getElementById('lotMinus').addEventListener('click', () => stepLot(-1));
@@ -910,8 +912,10 @@ function syncLotStep() {
   const inp = /** @type {HTMLInputElement} */ (document.getElementById('lot'));
   inp.step = sizeUnit === 'usd' ? '1' : Sizing.contract(it) ? String(Sizing.toLots(it, Sizing.step(it))) : '0.001';
 }
+/** @param {any} it @returns {number|null} */
+function quoteConv(it) { return Market.quoteToUsd(it, Object.values(META)); }
 function readSlTp(id) { const sl = parseFloat(/** @type {HTMLInputElement} */ (document.getElementById('sl')).value), tp = parseFloat(/** @type {HTMLInputElement} */ (document.getElementById('tp')).value); return { sl: sl > 0 ? Math.round(sl * pscale(id)) : null, tp: tp > 0 ? Math.round(tp * pscale(id)) : null }; }
-function sizeBaseQty(id) { const v = parseFloat(/** @type {HTMLInputElement} */ (document.getElementById('lot')).value) || 0; if (v <= 0) return 0; if (sizeUnit === 'usd') { const p = refPrice(META[id]) / pscale(id); return p > 0 ? v / p : 0; } return v * (Sizing.contract(META[id]) || 1); }
+function sizeBaseQty(id) { const v = parseFloat(/** @type {HTMLInputElement} */ (document.getElementById('lot')).value) || 0; if (v <= 0) return 0; if (sizeUnit === 'usd') { const it = META[id]; const p = refPrice(it) / pscale(id); const conv = quoteConv(it); return p > 0 && conv !== null ? v / (p * conv) : 0; } return v * (Sizing.contract(META[id]) || 1); }
 /** @param {number} id */
 const sizeRaw = (id) => Sizing.fromUnits(META[id], sizeBaseQty(id));
 /** @type {{ markup_bps: number, commission_bps: number }} */
@@ -931,7 +935,8 @@ function updateFeeInfo() {
   } else if (it.ask != null) {
     px = Tariff.execPrice(true, it.ask, tariff.markup_bps);
   }
-  const minor = px == null ? NaN : Tariff.commissionMinor(px, qty, pdec(it.id), qdec(it.id), bps);
+  const conv = quoteConv(it);
+  const minor = px == null || conv === null ? NaN : Tariff.commissionMinor(px, qty, pdec(it.id), qdec(it.id), bps, 2, conv);
   el.textContent = Number.isFinite(minor) ? tv('fee.text', { v: I18N.num(minor / 100, 2) }) : T('fee.unknown');
   el.title = tv('fee.tip', { p: I18N.num(bps / 100, 0, 2) });
   el.classList.remove('hidden');
@@ -957,7 +962,7 @@ function gateBlock(it) {
 function sizeBlock(it) {
   if (!it) return null;
   const v = parseFloat(/** @type {HTMLInputElement} */ (document.getElementById('lot')).value) || 0;
-  if (!(v > 0) || (sizeUnit === 'usd' && priceOrNull(it) === null)) return null;
+  if (!(v > 0) || (sizeUnit === 'usd' && (priceOrNull(it) === null || quoteConv(it) === null))) return null;
   const min = Sizing.minQty(it) ?? (Sizing.step(it) > 1 ? Sizing.step(it) : null);
   if (min === null || sizeRaw(it.id) >= min) return null;
   return tv('sz.belowMin', { min: sizeLabel(it, min) });
@@ -999,23 +1004,25 @@ function updateSizeEq() {
   if (!it) { el.textContent = ''; el.title = ''; mEl.textContent = ''; return; }
 
   const p = priceOrNull(it);
+  const conv = quoteConv(it);
   const v = parseFloat(/** @type {HTMLInputElement} */ (document.getElementById('lot')).value) || 0;
   const cs = Sizing.contract(it);
   const base = cs ? T('sz.lot') : pairOf(it)[0];
 
-  if (p === null) {
+  if (p === null || conv === null) {
     el.textContent = sizeUnit === 'usd' ? `≈ — ${base}` : `${T('f.notional')} ≈ $—`;
     el.title = T('f.priceUnknown');
     mEl.textContent = '';
     return;
   }
 
+  const usdPrice = p * conv;
   el.title = '';
   el.textContent = sizeUnit === 'usd'
-    ? `≈ ${cs ? I18N.num(v / p / cs, Sizing.lotDecimals(it)) : I18N.num(v / p, qdec(it.id))} ${base}`
-    : `${T('f.notional')} ≈ ${usd(Math.round((cs ? Sizing.toUnits(it, sizeRaw(it.id)) : v) * p * 100))}`;
+    ? `≈ ${cs ? I18N.num(v / usdPrice / cs, Sizing.lotDecimals(it)) : I18N.num(v / usdPrice, qdec(it.id))} ${base}`
+    : `${T('f.notional')} ≈ ${usd(Math.round((cs ? Sizing.toUnits(it, sizeRaw(it.id)) : v) * usdPrice * 100))}`;
   const lev = Tariff.leverageFor(lastAccount, it);
-  const notional = sizeUnit === 'usd' ? v : (cs ? Sizing.toUnits(it, sizeRaw(it.id)) : v) * p;
+  const notional = sizeUnit === 'usd' ? v : (cs ? Sizing.toUnits(it, sizeRaw(it.id)) : v) * usdPrice;
   mEl.textContent = lev && notional > 0 ? `${T('f.marginReq')} ≈ ${usd(Math.round((notional / lev) * 100))}` : '';
 }
 
@@ -1031,10 +1038,12 @@ function setUnit(u) {
   const inp = /** @type {HTMLInputElement} */ (document.getElementById('lot'));
   const v = parseFloat(inp.value) || 0;
   const p = it ? priceOrNull(it) : null;
+  const conv = it ? quoteConv(it) : null;
 
   const cs = it ? Sizing.contract(it) : null;
-  if (p !== null) {
-    inp.value = u === 'usd' ? (v * (cs || 1) * p).toFixed(0) : cs ? (v / p / cs).toFixed(Sizing.lotDecimals(it)) : (v / p).toFixed(3);
+  if (p !== null && conv !== null) {
+    const usdPrice = p * conv;
+    inp.value = u === 'usd' ? (v * (cs || 1) * usdPrice).toFixed(0) : cs ? (v / usdPrice / cs).toFixed(Sizing.lotDecimals(it)) : (v / usdPrice).toFixed(3);
   }
 
   sizeUnit = u;

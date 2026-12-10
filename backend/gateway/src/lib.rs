@@ -3,6 +3,7 @@ mod dec;
 pub mod exclusion;
 pub mod feed;
 pub mod feed_v2;
+pub mod fx;
 pub mod instruments;
 pub mod jurisdiction;
 mod levels;
@@ -198,7 +199,8 @@ pub fn build_state_with(store: Arc<dyn Persistence>) -> AppState {
         tenant_instruments: Arc::new(tenant_instruments),
         broker: Arc::new(Mutex::new(
             Broker::new(start_cents, leverage)
-                .with_instrument_classes(instrument_classes(catalog))
+                .with_instrument_classes(instrument_classes(catalog.clone()))
+                .with_quote_rate(fx::quote_rate_fn(catalog))
                 .with_stop_out_pct(stop_out_pct)
                 .with_margin_call_pct(margin_call_pct)
                 .with_margin_call_rearm_band_pct(rearm_band_pct)
@@ -482,6 +484,7 @@ fn deal_error(e: broker::BrokerError) -> ApiErr {
         E::AccountNotFlat => err(StatusCode::CONFLICT, "account_not_flat"),
         E::InvalidLeverage => err(StatusCode::BAD_REQUEST, "invalid_leverage"),
         E::InvalidFees => err(StatusCode::BAD_REQUEST, "invalid_fees"),
+        E::NoConversionRate => err(StatusCode::SERVICE_UNAVAILABLE, "no_conversion_rate"),
     }
 }
 
@@ -1449,6 +1452,8 @@ struct InstrumentDto {
     mode: &'static str,
     market: MarketDto,
     session: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quote_to_usd: Option<f64>,
 }
 #[derive(Serialize)]
 struct MarketDto {
@@ -1585,7 +1590,9 @@ async fn list_instruments(
     };
     let now = now_ms();
     let markets = st.markets.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let tickers = st.tickers.lock().await;
+    let tickers = st.tickers.lock().await.clone();
+    let m: HashMap<u32, i64> = tickers.iter().map(|(id, t)| (*id, t.last)).collect();
+    let cat = st.catalog.read().unwrap_or_else(|e| e.into_inner());
     let out = shown
         .iter()
         .filter(|f| allowed.as_ref().is_none_or(|a| a.contains(&f.id)))
@@ -1607,6 +1614,8 @@ async fn list_instruments(
                     tradable: true,
                 },
             };
+            let quote_to_usd =
+                fx::quote_to_usd(&cat, f.id, t.map(|x| x.last), &m).map(|r| r.as_f64());
             InstrumentDto {
                 id: f.id,
                 symbol: f.symbol.clone(),
@@ -1640,6 +1649,7 @@ async fn list_instruments(
                 },
                 market,
                 session: f.session.clone(),
+                quote_to_usd,
             }
         })
         .collect();
@@ -2071,7 +2081,7 @@ async fn list_deals(
                 qty: p.qty,
                 entry: p.entry,
                 mark,
-                pnl: p.unrealized(mark, minor),
+                pnl: b.position_unrealized(&p, mark, &m, minor),
                 sl: p.sl,
                 tp: p.tp,
                 price_decimals: p.pd,
@@ -2111,9 +2121,7 @@ async fn close_deal(
             .map(|p| p.instrument)
             .ok_or_else(|| err(StatusCode::NOT_FOUND, "unknown position"))?;
         let mark = *m.get(&inst).unwrap_or(&0);
-        let pnl = b
-            .close(user, id, mark)
-            .map_err(|_| err(StatusCode::NOT_FOUND, "unknown position"))?;
+        let pnl = b.close_with_marks(user, id, mark, &m).map_err(deal_error)?;
         Ok((pnl, mark))
     })
     .await?;
@@ -3016,6 +3024,7 @@ mod invariant_wiring_tests {
                 tp: None,
                 leverage: 1,
                 fees: Default::default(),
+                entry_rate: broker::QuoteRate::ONE,
             }],
             pendings: vec![],
             closed: vec![],
@@ -4756,6 +4765,129 @@ mod margin_wiring_tests {
             "нотионал 0.01 × $50 000 = $500: {acc}"
         );
         assert_eq!(acc["margin_level_pct"], 20_000, "{acc}");
+    }
+
+    #[tokio::test]
+    async fn usdjpy_micro_lot_opens_closes_and_survives_restart_on_100_usd_account() {
+        const USDJPY_ID: u32 = 51;
+        let store = Arc::new(persistence::MemoryStore::new());
+        store
+            .pin_instruments(&[persistence::InstrumentRow {
+                id: USDJPY_ID,
+                symbol: "USDJPY".into(),
+                source: "v2".into(),
+                provider_symbol: "USDJPY".into(),
+                price_decimals: 3,
+                qty_decimals: 0,
+            }])
+            .await
+            .unwrap();
+        let st = build_state_with(store.clone());
+        {
+            let mut cat = st.catalog.write().unwrap();
+            let usdjpy = feed::FeedInstrument {
+                id: USDJPY_ID,
+                symbol: "USDJPY".into(),
+                canonical: "USDJPY".into(),
+                category: "forex".into(),
+                price_decimals: 3,
+                qty_decimals: 0,
+                source: feed::Source::V2,
+                ..Default::default()
+            };
+            cat.platform.push((USDJPY_ID, instruments::Mode::Trade));
+            cat.by_id.insert(USDJPY_ID, usdjpy);
+        }
+        {
+            let mut b = st.broker.lock().await;
+            assert!(b.set_leverage(50));
+            b.open_account_with(
+                DEFAULT_USER,
+                AccountProfile::legacy_demo(DEFAULT_USER),
+                10_000,
+            );
+        }
+        // Seed initial account_opened event into journal & store so restart reconciles cleanly.
+        {
+            let mut b = st.broker.lock().await;
+            let evs = b.take_events(DEFAULT_USER);
+            let snap = b.snapshot(DEFAULT_USER);
+            drop(b);
+            let mut j = Journal::new(10_000);
+            let sealed = j.seal(1_700_000_000_000, &Origin::Client, &evs);
+            for e in sealed.clone() {
+                j.commit(e).unwrap();
+            }
+            store
+                .save_account(DEFAULT_USER, &snap, &sealed, &[])
+                .await
+                .unwrap();
+            st.journals.lock().await.insert(DEFAULT_USER, j);
+        }
+
+        price(&st, USDJPY_ID, 161_192).await;
+        let app = router(st.clone());
+
+        // Check /instruments reports quote_to_usd for USDJPY (~1/161.192)
+        let insts = get(&app, "/instruments").await;
+        let usdjpy_dto = insts
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == USDJPY_ID)
+            .expect("USDJPY в списке");
+        let q = usdjpy_dto["quote_to_usd"].as_f64().expect("quote_to_usd");
+        assert!((q - 1.0 / 161.192).abs() < 1e-9, "quote_to_usd={q}");
+
+        // Open 0.01 lot (1000 USD base) on $100 balance at 1:50 -> margin = $20.00 (2000 cents)
+        assert_eq!(
+            post(
+                &app,
+                "/deals",
+                serde_json::json!({"instrument": USDJPY_ID, "side": "buy", "qty": 1000})
+            )
+            .await,
+            StatusCode::OK,
+            "0.01 лот USD/JPY обязан открыться на $100 с плечом 1:50"
+        );
+
+        let acc = get(&app, "/account").await;
+        assert_eq!(acc["used_margin"], 2_000, "{acc}");
+        assert_eq!(acc["free_margin"], 8_000, "{acc}");
+
+        // Move price +1 JPY -> unrealized PnL = +616 cents (+$6.16)
+        price(&st, USDJPY_ID, 162_192).await;
+        let deals = get(&app, "/deals").await;
+        assert_eq!(deals[0]["pnl"], 616, "{deals}");
+
+        // Restart gateway from store while position is open (even without CMS metadata yet!):
+        // must reconcile with zero quarantine AND still convert USDJPY accurately on close!
+        let st2 = build_state_with(store.clone());
+        restore_state(&st2).await.expect("подъём после рестарта");
+        assert!(
+            st2.quarantined.lock().await.is_empty(),
+            "после рестарта счёт не должен попасть в карантин"
+        );
+        price(&st2, USDJPY_ID, 162_192).await;
+        st2.markets.lock().unwrap().insert(
+            USDJPY_ID,
+            instruments::MarketState {
+                status: instruments::Status::Open,
+                next_open: None,
+                reason: None,
+                last_quote_ms: now_ms(),
+                gap: false,
+            },
+        );
+        let app2 = router(st2.clone());
+
+        assert_eq!(
+            post(&app2, "/deals/1/close", serde_json::json!({})).await,
+            StatusCode::OK
+        );
+        let acc2 = get(&app2, "/account").await;
+        assert_eq!(acc2["balance"], 10_616, "{acc2}");
+        assert_eq!(acc2["used_margin"], 0, "{acc2}");
     }
 }
 

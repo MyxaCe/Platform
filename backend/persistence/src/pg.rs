@@ -4,7 +4,7 @@ use sqlx::postgres::{PgPoolOptions, PgRow};
 use sqlx::{Pool, Postgres, Row};
 
 use broker::journal::{AccountEvent, Operator, Origin};
-use broker::{AccountSnapshot, ClosedDeal, PendingOrder, PosSide, Position};
+use broker::{AccountSnapshot, ClosedDeal, PendingOrder, PosSide, Position, QuoteRate};
 use domain::account::{AccountKind, UserId};
 
 use crate::money::{from_numeric, to_numeric};
@@ -212,6 +212,11 @@ ALTER TABLE positions ADD COLUMN IF NOT EXISTS markup_bps BIGINT NOT NULL DEFAUL
 ALTER TABLE positions ADD COLUMN IF NOT EXISTS commission_bps BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE positions ADD COLUMN IF NOT EXISTS commission_paid NUMERIC(38,0) NOT NULL DEFAULT 0;
 ALTER TABLE positions ADD COLUMN IF NOT EXISTS markup_paid NUMERIC(38,0) NOT NULL DEFAULT 0;
+-- Курс пересчёта валюты котировки в валюту счёта на момент открытия позиции
+-- (рациональная дробь conv_num / conv_den). 1/1 — факт истории: до пересчёта
+-- все позиции считались в валюте счёта 1:1.
+ALTER TABLE positions ADD COLUMN IF NOT EXISTS conv_num BIGINT NOT NULL DEFAULT 1;
+ALTER TABLE positions ADD COLUMN IF NOT EXISTS conv_den BIGINT NOT NULL DEFAULT 1;
 CREATE TABLE IF NOT EXISTS pendings (
   user_id     BIGINT NOT NULL,
   id          BIGINT NOT NULL,
@@ -451,7 +456,7 @@ impl Persistence for PgStore {
             };
 
             let positions = sqlx::query(
-                "SELECT id, instrument, side, qty, entry, pd, qd, margin, sl, tp, leverage, markup_bps, commission_bps, commission_paid, markup_paid FROM positions WHERE user_id = $1 ORDER BY id",
+                "SELECT id, instrument, side, qty, entry, pd, qd, margin, sl, tp, leverage, markup_bps, commission_bps, commission_paid, markup_paid, conv_num, conv_den FROM positions WHERE user_id = $1 ORDER BY id",
             )
             .bind(id_db)
             .fetch_all(&self.pool)
@@ -459,6 +464,14 @@ impl Persistence for PgStore {
             .map_err(db)?
             .iter()
             .map(|r: &PgRow| {
+                let conv_num = r.get::<i64, _>("conv_num");
+                let conv_den = r.get::<i64, _>("conv_den");
+                let entry_rate = QuoteRate::new(conv_num, conv_den).ok_or_else(|| {
+                    StoreError(format!(
+                        "счёт {}: некорректный курс конвертации позиции {conv_num}/{conv_den}",
+                        uid.0
+                    ))
+                })?;
                 Ok(Position {
                     id: r.get::<i64, _>("id") as u64,
                     instrument: r.get::<i32, _>("instrument") as u32,
@@ -477,6 +490,7 @@ impl Persistence for PgStore {
                         commission: from_numeric(&r.get::<BigDecimal, _>("commission_paid"))?,
                         markup: from_numeric(&r.get::<BigDecimal, _>("markup_paid"))?,
                     },
+                    entry_rate,
                 })
             })
             .collect::<Result<Vec<_>, StoreError>>()?;
@@ -614,14 +628,15 @@ impl Persistence for PgStore {
             .map_err(db)?;
         for p in &snap.positions {
             sqlx::query(
-                "INSERT INTO positions (user_id, id, instrument, side, qty, entry, pd, qd, margin, sl, tp, leverage, markup_bps, commission_bps, commission_paid, markup_paid)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)",
+                "INSERT INTO positions (user_id, id, instrument, side, qty, entry, pd, qd, margin, sl, tp, leverage, markup_bps, commission_bps, commission_paid, markup_paid, conv_num, conv_den)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)",
             )
             .bind(id_db).bind(p.id as i64).bind(p.instrument as i32).bind(side_to_db(p.side))
             .bind(p.qty).bind(p.entry).bind(p.pd as i16).bind(p.qd as i16)
             .bind(to_numeric(p.margin)).bind(p.sl).bind(p.tp).bind(p.leverage as i64)
             .bind(p.fees.markup_bps).bind(p.fees.commission_bps)
             .bind(to_numeric(p.fees.commission)).bind(to_numeric(p.fees.markup))
+            .bind(p.entry_rate.num).bind(p.entry_rate.den)
             .execute(&mut *tx).await.map_err(db)?;
         }
 

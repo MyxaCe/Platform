@@ -19,6 +19,9 @@ test('комиссия — как в ядре, с округлением к бл
   assert.equal(Tariff.commissionMinor(5_005_000, 1000, 2, 3, 7), 3504);
   assert.equal(Tariff.commissionMinor(PX, 1000, 2, 3, 0), 0);
   assert.equal(Tariff.commissionMinor(PX, 1000, 2, 5, 10), 50);
+  // USD/JPY: 0.01 лот (1000 USD) @ 161.192 (pd=3, qd=0), conv=1/161.192, 10 bps => $1.00 = 100 центов
+  assert.equal(Tariff.commissionMinor(161_192, 1000, 3, 0, 10, 2, 1 / 161.192), 100);
+  assert.ok(Number.isNaN(Tariff.commissionMinor(161_192, 1000, 3, 0, 10, 2, null)));
 });
 
 test('строка тикета: есть комиссия — сумма; нет тарифа — строки нет', () => {

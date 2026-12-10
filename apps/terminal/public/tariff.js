@@ -25,13 +25,19 @@
    * @param {number} qd
    * @param {number} bps
    * @param {number} [minorUnits=2]
+   * @param {number|null} [conv=1]
    * @returns {number}
    */
-  function commissionMinor(exec, qty, pd, qd, bps, minorUnits = 2) {
+  function commissionMinor(exec, qty, pd, qd, bps, minorUnits = 2, conv = 1) {
     if (!(bps > 0) || !Number.isInteger(exec) || !Number.isInteger(qty)) return 0;
-    const notional = (BigInt(exec) * BigInt(qty) * 10n ** BigInt(minorUnits))
-      / 10n ** BigInt(pd + qd);
-    return Number(roundDiv(notional * BigInt(bps), BPS));
+    if (conv === 1) {
+      const notional = (BigInt(exec) * BigInt(qty) * 10n ** BigInt(minorUnits))
+        / 10n ** BigInt(pd + qd);
+      return Number(roundDiv(notional * BigInt(bps), BPS));
+    }
+    if (typeof conv !== 'number' || !Number.isFinite(conv) || !(conv > 0)) return NaN;
+    const notional = (exec * qty * (10 ** minorUnits) * conv) / (10 ** (pd + qd));
+    return Math.round((notional * bps) / 10000);
   }
 
   /**

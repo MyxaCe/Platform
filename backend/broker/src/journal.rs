@@ -5,8 +5,9 @@ use domain::account::{
 };
 
 use crate::{
-    margin_for, merged_entry, realized_on_close, AccountSnapshot, Cents, ClassLeverage, ClosedDeal,
-    DealFees, Fees, LevClass, PendingOrder, PosSide, Position, PositionFees, PositionModel,
+    margin_for_at, merged_entry, realized_on_close_at, AccountSnapshot, Cents, ClassLeverage,
+    ClosedDeal, DealFees, Fees, LevClass, PendingOrder, PosSide, Position, PositionFees,
+    PositionModel, QuoteRate,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,6 +114,7 @@ pub enum EventKind {
         sl: Option<i64>,
         tp: Option<i64>,
         lev: i128,
+        conv: QuoteRate,
     },
     PositionIncreased {
         id: u64,
@@ -120,11 +122,13 @@ pub enum EventKind {
         add_entry: i64,
         sl: Option<i64>,
         tp: Option<i64>,
+        conv: QuoteRate,
     },
     PositionReduced {
         id: u64,
         qty: i64,
         exit: i64,
+        conv: QuoteRate,
     },
     PositionClosed {
         id: u64,
@@ -132,6 +136,7 @@ pub enum EventKind {
         cause: CloseCause,
         level: Option<i64>,
         across_gap: bool,
+        conv: QuoteRate,
     },
     PendingPlaced {
         id: u64,
@@ -355,6 +360,32 @@ fn profile_added_later(fs: &[(&str, &str)]) -> Result<AccountProfile, BadRecord>
     })
 }
 
+fn conv_suffix(conv: QuoteRate) -> String {
+    if conv.is_one() {
+        String::new()
+    } else {
+        format!(" conv={}/{}", conv.num, conv.den)
+    }
+}
+
+fn conv_added_later(fs: &[(&str, &str)]) -> Result<QuoteRate, BadRecord> {
+    match fs.iter().find(|(k, _)| *k == "conv") {
+        None => Ok(QuoteRate::ONE),
+        Some((_, v)) => {
+            let (n, d) = v
+                .split_once('/')
+                .ok_or(BadRecord("некорректный курс конвертации"))?;
+            let num = n
+                .parse::<i64>()
+                .map_err(|_| BadRecord("некорректный курс конвертации"))?;
+            let den = d
+                .parse::<i64>()
+                .map_err(|_| BadRecord("некорректный курс конвертации"))?;
+            QuoteRate::new(num, den).ok_or(BadRecord("некорректный курс конвертации"))
+        }
+    }
+}
+
 fn lev_added_later(fs: &[(&str, &str)]) -> Result<i128, BadRecord> {
     match fs.iter().find(|(k, _)| *k == "lev") {
         None => Ok(1),
@@ -432,19 +463,55 @@ impl EventKind {
             }
             EventKind::Deposited { amount } => format!("deposited amount={amount}"),
             EventKind::Withdrawn { amount } => format!("withdrawn amount={amount}"),
-            EventKind::PositionOpened { id, instrument, side, qty, entry, pd, qd, sl, tp, lev } => format!(
-                "position_opened id={id} instrument={instrument} side={} qty={qty} entry={entry} pd={pd} qd={qd} sl={} tp={} lev={lev}",
+            EventKind::PositionOpened {
+                id,
+                instrument,
+                side,
+                qty,
+                entry,
+                pd,
+                qd,
+                sl,
+                tp,
+                lev,
+                conv,
+            } => format!(
+                "position_opened id={id} instrument={instrument} side={} qty={qty} entry={entry} pd={pd} qd={qd} sl={} tp={} lev={lev}{}",
                 side_tag(*side),
                 opt(*sl),
-                opt(*tp)
+                opt(*tp),
+                conv_suffix(*conv)
             ),
-            EventKind::PositionIncreased { id, add_qty, add_entry, sl, tp } => format!(
-                "position_increased id={id} add_qty={add_qty} add_entry={add_entry} sl={} tp={}",
+            EventKind::PositionIncreased {
+                id,
+                add_qty,
+                add_entry,
+                sl,
+                tp,
+                conv,
+            } => format!(
+                "position_increased id={id} add_qty={add_qty} add_entry={add_entry} sl={} tp={}{}",
                 opt(*sl),
-                opt(*tp)
+                opt(*tp),
+                conv_suffix(*conv)
             ),
-            EventKind::PositionReduced { id, qty, exit } => format!("position_reduced id={id} qty={qty} exit={exit}"),
-            EventKind::PositionClosed { id, exit, cause, level, across_gap } => {
+            EventKind::PositionReduced {
+                id,
+                qty,
+                exit,
+                conv,
+            } => format!(
+                "position_reduced id={id} qty={qty} exit={exit}{}",
+                conv_suffix(*conv)
+            ),
+            EventKind::PositionClosed {
+                id,
+                exit,
+                cause,
+                level,
+                across_gap,
+                conv,
+            } => {
                 let c = match cause {
                     CloseCause::Command => "command",
                     CloseCause::StopLoss => "stop_loss",
@@ -452,7 +519,12 @@ impl EventKind {
                     CloseCause::Netting => "netting",
                     CloseCause::StopOut => "stop_out",
                 };
-                format!("position_closed id={id} exit={exit} cause={c} level={} gap={}", opt(*level), flag(*across_gap))
+                format!(
+                    "position_closed id={id} exit={exit} cause={c} level={} gap={}{}",
+                    opt(*level),
+                    flag(*across_gap),
+                    conv_suffix(*conv)
+                )
             }
             EventKind::PendingPlaced { id, instrument, side, qty, price, pd, qd, sl, tp } => format!(
                 "pending_placed id={id} instrument={instrument} side={} qty={qty} price={price} pd={pd} qd={qd} sl={} tp={}",
@@ -543,6 +615,7 @@ impl EventKind {
                 sl: num_opt(&f, "sl")?,
                 tp: num_opt(&f, "tp")?,
                 lev: lev_added_later(&f)?,
+                conv: conv_added_later(&f)?,
             },
             "position_increased" => EventKind::PositionIncreased {
                 id: num(&f, "id")?,
@@ -550,11 +623,13 @@ impl EventKind {
                 add_entry: num(&f, "add_entry")?,
                 sl: num_opt(&f, "sl")?,
                 tp: num_opt(&f, "tp")?,
+                conv: conv_added_later(&f)?,
             },
             "position_reduced" => EventKind::PositionReduced {
                 id: num(&f, "id")?,
                 qty: num(&f, "qty")?,
                 exit: num(&f, "exit")?,
+                conv: conv_added_later(&f)?,
             },
             "position_closed" => EventKind::PositionClosed {
                 id: num(&f, "id")?,
@@ -569,6 +644,7 @@ impl EventKind {
                 },
                 level: num_opt_added_later(&f, "level")?,
                 across_gap: flag_added_later(&f, "gap")?,
+                conv: conv_added_later(&f)?,
             },
             "pending_placed" => EventKind::PendingPlaced {
                 id: num(&f, "id")?,
@@ -889,6 +965,7 @@ impl ReplayState {
                 sl,
                 tp,
                 lev: rec_lev,
+                conv,
             } => {
                 self.next_id = self.next_id.max(*id);
                 self.positions.push(Position {
@@ -900,10 +977,11 @@ impl ReplayState {
                     entry: *entry,
                     pd: *pd,
                     qd: *qd,
-                    margin: margin_for(*entry, *qty, *pd, *qd, *rec_lev, minor),
+                    margin: margin_for_at(*entry, *qty, *pd, *qd, *rec_lev, minor, *conv),
                     sl: *sl,
                     tp: *tp,
                     fees: PositionFees::snapshot(self.fees),
+                    entry_rate: *conv,
                 });
                 self.last_mkt = None;
             }
@@ -913,6 +991,7 @@ impl ReplayState {
                 add_entry,
                 sl,
                 tp,
+                conv,
             } => {
                 self.last_mkt = None;
                 let Some(p) = self.pos_mut(*id) else {
@@ -923,7 +1002,8 @@ impl ReplayState {
                 let new_entry = merged_entry(p.qty, p.entry, *add_qty, *add_entry);
                 p.qty = new_qty;
                 p.entry = new_entry;
-                p.margin = margin_for(new_entry, new_qty, p.pd, p.qd, p.leverage, minor);
+                p.entry_rate = *conv;
+                p.margin = margin_for_at(new_entry, new_qty, p.pd, p.qd, p.leverage, minor, *conv);
                 if sl.is_some() {
                     p.sl = *sl;
                 }
@@ -931,7 +1011,12 @@ impl ReplayState {
                     p.tp = *tp;
                 }
             }
-            EventKind::PositionReduced { id, qty, exit } => {
+            EventKind::PositionReduced {
+                id,
+                qty,
+                exit,
+                conv,
+            } => {
                 let market_exit = match self.last_mkt.take() {
                     Some((pid, m)) if pid == *id => Some(m),
                     _ => Some(*exit),
@@ -940,7 +1025,8 @@ impl ReplayState {
                     self.orphans.push(*id);
                     return;
                 };
-                let pnl = realized_on_close(p.side, p.entry, *exit, *qty, p.pd, p.qd, minor);
+                let pnl =
+                    realized_on_close_at(p.side, p.entry, *exit, *qty, p.pd, p.qd, minor, *conv);
                 let fees = DealFees {
                     commission: p.fees.commission,
                     markup: p.fees.markup,
@@ -963,7 +1049,8 @@ impl ReplayState {
                 };
                 p.qty -= qty;
                 let left = p.qty;
-                p.margin = margin_for(p.entry, left, p.pd, p.qd, p.leverage, minor);
+                p.margin =
+                    margin_for_at(p.entry, left, p.pd, p.qd, p.leverage, minor, p.entry_rate);
                 self.balance += pnl;
                 self.closed.push(deal);
             }
@@ -973,13 +1060,15 @@ impl ReplayState {
                 cause: _,
                 level,
                 across_gap,
+                conv,
             } => {
                 let Some(i) = self.positions.iter().position(|p| p.id == *id) else {
                     self.orphans.push(*id);
                     return;
                 };
                 let p = self.positions.remove(i);
-                let pnl = realized_on_close(p.side, p.entry, *exit, p.qty, p.pd, p.qd, minor);
+                let pnl =
+                    realized_on_close_at(p.side, p.entry, *exit, p.qty, p.pd, p.qd, minor, *conv);
                 let market_exit = match self.last_mkt.take() {
                     Some((pid, m)) if pid == *id => Some(m),
                     _ => Some(*exit),
@@ -1340,6 +1429,12 @@ pub fn reconcile(state: &ReplayState, snap: &AccountSnapshot) -> Vec<Divergence>
                     a.id, a.margin, b.margin
                 ));
             }
+            if a.entry_rate != b.entry_rate {
+                d(format!(
+                    "позиция {}: курс конвертации по журналу {}/{}, в слепке {}/{}",
+                    a.id, a.entry_rate.num, a.entry_rate.den, b.entry_rate.num, b.entry_rate.den
+                ));
+            }
             if a.fees != b.fees {
                 d(format!(
                     "позиция {}: тариф/доход площадки по журналу {:?}, в слепке {:?}",
@@ -1465,6 +1560,7 @@ mod tests {
                 sl: Some(4900),
                 tp: None,
                 lev: 1,
+                conv: QuoteRate::ONE,
             },
             EventKind::PositionIncreased {
                 id: 1,
@@ -1472,11 +1568,13 @@ mod tests {
                 add_entry: 5400,
                 sl: None,
                 tp: Some(5500),
+                conv: QuoteRate::ONE,
             },
             EventKind::PositionReduced {
                 id: 1,
                 qty: 150,
                 exit: 5600,
+                conv: QuoteRate::ONE,
             },
             EventKind::PositionClosed {
                 id: 1,
@@ -1484,6 +1582,7 @@ mod tests {
                 cause: CloseCause::StopLoss,
                 level: Some(5050),
                 across_gap: true,
+                conv: QuoteRate::ONE,
             },
             EventKind::PendingPlaced {
                 id: 2,
@@ -1671,6 +1770,7 @@ mod tests {
             add_entry: 239_883,
             sl: None,
             tp: None,
+            conv: QuoteRate::ONE,
         });
         assert_eq!(
             st.positions[0].margin, MARGIN_2K,
@@ -1681,6 +1781,7 @@ mod tests {
             id: 1,
             qty: 1000,
             exit: 239_883,
+            conv: QuoteRate::ONE,
         });
         assert_eq!(
             st.positions[0].margin, MARGIN_1K,
@@ -1793,6 +1894,7 @@ mod tests {
                     cause: *c,
                     level: None,
                     across_gap: false,
+                    conv: QuoteRate::ONE,
                 }
                 .encode()
             })
@@ -1811,6 +1913,7 @@ mod tests {
                 cause: c,
                 level: None,
                 across_gap: false,
+                conv: QuoteRate::ONE,
             };
             assert_eq!(EventKind::decode(&k.encode()), Ok(k));
         }
@@ -1827,6 +1930,7 @@ mod tests {
                 cause: CloseCause::StopLoss,
                 level: None,
                 across_gap: false,
+                conv: QuoteRate::ONE,
             }),
             "старая запись закрытия перестала читаться — это стёртая история, а не строгость"
         );
@@ -1863,6 +1967,7 @@ mod tests {
             cause: CloseCause::StopLoss,
             level: Some(5000),
             across_gap: false,
+            conv: QuoteRate::ONE,
         };
         let slipped = EventKind::PositionClosed {
             id: 1,
@@ -1870,6 +1975,7 @@ mod tests {
             cause: CloseCause::StopLoss,
             level: Some(5000),
             across_gap: true,
+            conv: QuoteRate::ONE,
         };
         assert_ne!(quiet.encode(), slipped.encode());
         assert_eq!(EventKind::decode(&slipped.encode()), Ok(slipped));
@@ -2003,6 +2109,7 @@ mod tests {
                 sl: None,
                 tp: None,
                 lev: 1,
+                conv: QuoteRate::ONE,
             },
         ];
         for (i, k) in kinds.iter().enumerate() {
@@ -2254,6 +2361,7 @@ mod tests {
                 id: 42,
                 qty: 1,
                 exit: 1,
+                conv: QuoteRate::ONE,
             }],
         ) {
             j.commit(e).unwrap();
@@ -2264,5 +2372,73 @@ mod tests {
             ds.iter().any(|d| d.0.contains("неизвестную позицию")),
             "{ds:?}"
         );
+    }
+
+    #[test]
+    fn quote_conversion_round_trips_and_omits_one_to_one() {
+        let one = EventKind::PositionOpened {
+            id: 1,
+            instrument: 10,
+            side: PosSide::Long,
+            qty: 1000,
+            entry: 108_500,
+            pd: 5,
+            qd: 0,
+            sl: None,
+            tp: None,
+            lev: 50,
+            conv: QuoteRate::ONE,
+        };
+        assert!(
+            !one.encode().contains("conv="),
+            "курс 1/1 обязан опускаться ради побайтовой совместимости"
+        );
+        assert_eq!(EventKind::decode(&one.encode()), Ok(one));
+
+        let jpy = QuoteRate::new(125, 20_149).unwrap();
+        let opened = EventKind::PositionOpened {
+            id: 1,
+            instrument: 17,
+            side: PosSide::Long,
+            qty: 1000,
+            entry: 161_192,
+            pd: 3,
+            qd: 0,
+            sl: None,
+            tp: None,
+            lev: 50,
+            conv: jpy,
+        };
+        let enc = opened.encode();
+        assert!(enc.contains("conv=125/20149"), "{enc}");
+        assert_eq!(EventKind::decode(&enc), Ok(opened.clone()));
+
+        let closed = EventKind::PositionClosed {
+            id: 1,
+            exit: 162_192,
+            cause: CloseCause::Command,
+            level: None,
+            across_gap: false,
+            conv: QuoteRate::new(125, 20_274).unwrap(),
+        };
+        assert_eq!(EventKind::decode(&closed.encode()), Ok(closed.clone()));
+
+        let mut st = ReplayState::new(10_000);
+        st.profile = AccountProfile::legacy_demo(UserId(1));
+        st.apply(&opened);
+        assert_eq!(st.positions[0].margin, 2_000);
+        assert_eq!(st.positions[0].entry_rate, jpy);
+        st.apply(&closed);
+        assert_eq!(st.closed[0].pnl, 616);
+        assert_eq!(st.balance, 10_616);
+
+        for bad in [
+            "position_opened id=1 instrument=17 side=long qty=1000 entry=161192 pd=3 qd=0 sl=- tp=- lev=50 conv=0/1",
+            "position_opened id=1 instrument=17 side=long qty=1000 entry=161192 pd=3 qd=0 sl=- tp=- lev=50 conv=1/0",
+            "position_opened id=1 instrument=17 side=long qty=1000 entry=161192 pd=3 qd=0 sl=- tp=- lev=50 conv=-1/100",
+            "position_opened id=1 instrument=17 side=long qty=1000 entry=161192 pd=3 qd=0 sl=- tp=- lev=50 conv=bad",
+        ] {
+            assert!(EventKind::decode(bad).is_err(), "{bad}");
+        }
     }
 }

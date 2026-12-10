@@ -257,5 +257,72 @@
     return [s, ''];
   }
 
-  window.Market = { pair, state, closeOnly, blockOpen, blockPending, blockClose, fromSession, nextOpen, when, quoteOf, statusOf, normSymbol, matchSymbol, STATUSES };
+  /**
+   * @param {any} it
+   * @returns {[string, string] | null}
+   */
+  function forexPair(it) {
+    if (!it || typeof it.category !== 'string' || it.category.toLowerCase() !== 'forex') return null;
+    const n = normSymbol(it.canonical || it.symbol);
+    if (!/^[A-Z]{6}$/.test(n)) return null;
+    return [n.slice(0, 3), n.slice(3, 6)];
+  }
+
+  /**
+   * @param {any} it
+   * @param {any[]|null|undefined} list
+   * @returns {number|null}
+   */
+  function quoteToUsd(it, list) {
+    if (!it) return 1;
+    const fp = forexPair(it);
+    if (!fp) return 1;
+    const quote = fp[1];
+    if (quote === 'USD' || quote === 'USDT') return 1;
+
+    /** @type {Record<string, Array<[string, number]>>} */
+    const adj = {};
+    const addEdge = (/** @type {string} */ a, /** @type {string} */ b, /** @type {number} */ r) => {
+      if (!adj[a]) adj[a] = [];
+      adj[a].push([b, r]);
+    };
+    const items = Array.isArray(list) ? list : [it];
+    for (const x of items) {
+      const xp = forexPair(x);
+      if (!xp) continue;
+      const raw = isRaw(x.last) ? x.last : isRaw(x.bid) ? x.bid : isRaw(x.ask) ? x.ask : null;
+      if (raw === null) continue;
+      const pd = Number.isInteger(x.price_decimals) && x.price_decimals >= 0 ? x.price_decimals : 2;
+      const px = raw / (10 ** pd);
+      if (!(px > 0) || !Number.isFinite(px)) continue;
+      addEdge(xp[0], xp[1], px);
+      addEdge(xp[1], xp[0], 1 / px);
+    }
+
+    /** @type {Set<string>} */
+    const visited = new Set([quote]);
+    /** @type {Array<[string, number, number]>} */
+    const queue = [[quote, 1, 0]];
+    for (let i = 0; i < queue.length; i += 1) {
+      const [curr, rate, depth] = queue[i];
+      if (depth >= 3) continue;
+      const edges = adj[curr];
+      if (!edges) continue;
+      for (const [next, er] of edges) {
+        const nr = rate * er;
+        if (next === 'USD') return Number.isFinite(nr) && nr > 0 ? nr : null;
+        if (!visited.has(next)) {
+          visited.add(next);
+          queue.push([next, nr, depth + 1]);
+        }
+      }
+    }
+
+    if (typeof it.quote_to_usd === 'number' && Number.isFinite(it.quote_to_usd) && it.quote_to_usd > 0) {
+      return it.quote_to_usd;
+    }
+    return null;
+  }
+
+  window.Market = { pair, quoteToUsd, state, closeOnly, blockOpen, blockPending, blockClose, fromSession, nextOpen, when, quoteOf, statusOf, normSymbol, matchSymbol, STATUSES };
 })();

@@ -28,6 +28,7 @@ fn trade_events(j: &Journal) -> Vec<broker::journal::AccountEvent> {
                 sl: None,
                 tp: Some(39_000),
                 lev: 1,
+                conv: broker::QuoteRate::ONE,
             },
         ],
     );
@@ -474,6 +475,7 @@ async fn postgres_round_trips_the_position_leverage() {
         tp: None,
         leverage: 100,
         fees: Default::default(),
+        entry_rate: broker::QuoteRate::ONE,
     };
     let snap = AccountSnapshot {
         balance: 10_000_000,

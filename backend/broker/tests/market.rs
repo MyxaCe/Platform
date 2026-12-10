@@ -97,6 +97,7 @@ fn the_first_price_after_the_open_fires_at_the_gap_price_and_is_marked() {
         cause: CloseCause::StopLoss,
         level: Some(107_000),
         across_gap: true,
+        conv: broker::QuoteRate::ONE,
     }));
 }
 

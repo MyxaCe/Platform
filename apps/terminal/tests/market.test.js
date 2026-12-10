@@ -147,3 +147,29 @@ test('название пары: шлюз отдаёт base/quote числовы
   assert.deepEqual(plain(Market.pair({ symbol: 'EURUSD', base: 'EUR', quote: 'USD' })), ['EUR', 'USD']);
   assert.deepEqual(plain(Market.pair(null)), ['', '']);
 });
+
+test('quoteToUsd: пересчёт валюты котировки в USD для прямых, обратных и 2-хоповых кроссов', () => {
+  const list = [
+    { id: 1, symbol: 'BTC-USDT', category: 'crypto', price_decimals: 2, last: 6500000 },
+    { id: 2, symbol: 'AAPL', category: 'stocks', price_decimals: 2, last: 22000 },
+    { id: 10, symbol: 'EURUSD', category: 'forex', price_decimals: 5, last: 108566 },
+    { id: 11, symbol: 'GBPUSD', category: 'forex', price_decimals: 5, last: 127500 },
+    { id: 12, symbol: 'USDJPY', category: 'forex', price_decimals: 3, last: 161192 },
+    { id: 13, symbol: 'USDCHF', category: 'forex', price_decimals: 5, last: 88000 },
+    { id: 14, symbol: 'EURGBP', category: 'forex', price_decimals: 5, last: 85000 },
+    { id: 15, symbol: 'EURJPY', category: 'forex', price_decimals: 3, last: 175000 },
+    { id: 16, symbol: 'EURHUF', category: 'forex', price_decimals: 3, last: 398500 },
+    { id: 17, symbol: 'CHFNOK', category: 'forex', price_decimals: 5, last: 1250000 },
+  ];
+  assert.equal(Market.quoteToUsd(list[0], list), 1);
+  assert.equal(Market.quoteToUsd(list[1], list), 1);
+  assert.equal(Market.quoteToUsd(list[2], list), 1);
+  assert.ok(Math.abs(Market.quoteToUsd(list[4], list) - 1 / 161.192) < 1e-12);
+  assert.ok(Math.abs(Market.quoteToUsd(list[6], list) - 1.275) < 1e-12);
+  assert.ok(Math.abs(Market.quoteToUsd(list[7], list) - 1 / 161.192) < 1e-12);
+  assert.ok(Math.abs(Market.quoteToUsd(list[8], list) - 1.08566 / 398.5) < 1e-12);
+  assert.ok(Math.abs(Market.quoteToUsd(list[9], list) - 1 / (12.5 * 0.88)) < 1e-12);
+  // Без котировки связующей пары — null (если нет fallback quote_to_usd)
+  assert.equal(Market.quoteToUsd(list[8], [list[8]]), null);
+  assert.equal(Market.quoteToUsd({ ...list[8], quote_to_usd: 0.0027 }, [list[8]]), 0.0027);
+});

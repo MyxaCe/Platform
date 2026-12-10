@@ -76,6 +76,7 @@ mod tests {
                 sl: None,
                 tp: None,
                 lev: 1,
+                conv: broker::QuoteRate::ONE,
             },
         ];
         for e in j.seal(1_700_000_000_000, &Origin::Client, &kinds) {

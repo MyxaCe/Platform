@@ -36,6 +36,8 @@
       'Trading in this instrument is halted by the price provider — market orders and closing positions are unavailable for now.',
     instrument_close_only:
       'This instrument is close-only: new positions and orders are not accepted. You can still close existing positions.',
+    no_conversion_rate:
+      'Currency conversion rate for this pair is not available yet — please try again in a moment.',
   };
 
   /**

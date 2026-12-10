@@ -21,8 +21,89 @@ pub enum PosSide {
     Short,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuoteRate {
+    pub num: i64,
+    pub den: i64,
+}
+
+fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a
+}
+
+impl QuoteRate {
+    pub const ONE: Self = Self { num: 1, den: 1 };
+
+    pub fn new(num: i64, den: i64) -> Option<Self> {
+        if num <= 0 || den <= 0 {
+            return None;
+        }
+        Self::from_ratio_u128(num as u128, den as u128)
+    }
+
+    pub fn from_ratio_u128(num: u128, den: u128) -> Option<Self> {
+        if num == 0 || den == 0 {
+            return None;
+        }
+        let g = gcd_u128(num, den);
+        let mut n = num / g;
+        let mut d = den / g;
+        let max = i64::MAX as u128;
+        while n > max || d > max {
+            n >>= 1;
+            d >>= 1;
+            if n == 0 || d == 0 {
+                return None;
+            }
+        }
+        let g2 = gcd_u128(n, d);
+        Some(Self {
+            num: (n / g2) as i64,
+            den: (d / g2) as i64,
+        })
+    }
+
+    pub fn is_one(self) -> bool {
+        self.num == self.den
+    }
+
+    pub fn as_f64(self) -> f64 {
+        self.num as f64 / self.den as f64
+    }
+}
+
+impl Default for QuoteRate {
+    fn default() -> Self {
+        Self::ONE
+    }
+}
+
+pub type QuoteRateOf =
+    Arc<dyn Fn(u32, Option<i64>, &HashMap<u32, i64>) -> Option<QuoteRate> + Send + Sync>;
+
+type QuoteRateFn<'a> = dyn Fn(u32, Option<i64>, &HashMap<u32, i64>) -> Option<QuoteRate> + 'a;
+
+pub fn value_minor_at(
+    price_raw: i64,
+    qty_raw: i64,
+    pd: u8,
+    qd: u8,
+    minor_per_unit: i128,
+    rate: QuoteRate,
+) -> Minor {
+    let scale = 10i128.pow(pd as u32 + qd as u32);
+    price_raw as i128 * qty_raw as i128 * minor_per_unit * rate.num as i128
+        / (scale * rate.den as i128)
+}
+
+#[cfg(test)]
 fn value_minor(price_raw: i64, qty_raw: i64, pd: u8, qd: u8, minor_per_unit: i128) -> Minor {
-    price_raw as i128 * qty_raw as i128 * minor_per_unit / 10i128.pow(pd as u32 + qd as u32)
+    value_minor_at(price_raw, qty_raw, pd, qd, minor_per_unit, QuoteRate::ONE)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -47,6 +128,24 @@ pub fn merged_entry(qty_a: i64, entry_a: i64, qty_b: i64, entry_b: i64) -> i64 {
     rounded as i64
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn realized_on_close_at(
+    side: PosSide,
+    entry: i64,
+    exit: i64,
+    qty: i64,
+    pd: u8,
+    qd: u8,
+    minor_per_unit: i128,
+    rate: QuoteRate,
+) -> Minor {
+    let diff = match side {
+        PosSide::Long => exit - entry,
+        PosSide::Short => entry - exit,
+    };
+    value_minor_at(diff, qty, pd, qd, minor_per_unit, rate)
+}
+
 pub fn realized_on_close(
     side: PosSide,
     entry: i64,
@@ -56,15 +155,32 @@ pub fn realized_on_close(
     qd: u8,
     minor_per_unit: i128,
 ) -> Minor {
-    let diff = match side {
-        PosSide::Long => exit - entry,
-        PosSide::Short => entry - exit,
-    };
-    value_minor(diff, qty, pd, qd, minor_per_unit)
+    realized_on_close_at(
+        side,
+        entry,
+        exit,
+        qty,
+        pd,
+        qd,
+        minor_per_unit,
+        QuoteRate::ONE,
+    )
+}
+
+pub fn margin_for_at(
+    entry: i64,
+    qty: i64,
+    pd: u8,
+    qd: u8,
+    lev: i128,
+    minor_per_unit: i128,
+    rate: QuoteRate,
+) -> Minor {
+    value_minor_at(entry, qty, pd, qd, minor_per_unit, rate) / lev.max(1)
 }
 
 pub fn margin_for(entry: i64, qty: i64, pd: u8, qd: u8, lev: i128, minor_per_unit: i128) -> Minor {
-    value_minor(entry, qty, pd, qd, minor_per_unit) / lev.max(1)
+    margin_for_at(entry, qty, pd, qd, lev, minor_per_unit, QuoteRate::ONE)
 }
 
 pub const MAX_FEE_BPS: i64 = 500;
@@ -105,6 +221,22 @@ pub fn apply_markup(buy: bool, market: i64, markup_bps: i64) -> i64 {
     }
 }
 
+pub fn commission_for_at(
+    exec: i64,
+    qty: i64,
+    pd: u8,
+    qd: u8,
+    commission_bps: i64,
+    minor_per_unit: i128,
+    rate: QuoteRate,
+) -> Minor {
+    if commission_bps <= 0 {
+        return 0;
+    }
+    let notional = value_minor_at(exec, qty, pd, qd, minor_per_unit, rate);
+    (notional * commission_bps as i128 + BPS / 2) / BPS
+}
+
 pub fn commission_for(
     exec: i64,
     qty: i64,
@@ -113,15 +245,31 @@ pub fn commission_for(
     commission_bps: i64,
     minor_per_unit: i128,
 ) -> Minor {
-    if commission_bps <= 0 {
-        return 0;
-    }
-    let notional = value_minor(exec, qty, pd, qd, minor_per_unit);
-    (notional * commission_bps as i128 + BPS / 2) / BPS
+    commission_for_at(
+        exec,
+        qty,
+        pd,
+        qd,
+        commission_bps,
+        minor_per_unit,
+        QuoteRate::ONE,
+    )
+}
+
+pub fn markup_amount_at(
+    market: i64,
+    exec: i64,
+    qty: i64,
+    pd: u8,
+    qd: u8,
+    minor: i128,
+    rate: QuoteRate,
+) -> Minor {
+    value_minor_at((exec - market).abs(), qty, pd, qd, minor, rate)
 }
 
 pub fn markup_amount(market: i64, exec: i64, qty: i64, pd: u8, qd: u8, minor: i128) -> Minor {
-    value_minor((exec - market).abs(), qty, pd, qd, minor)
+    markup_amount_at(market, exec, qty, pd, qd, minor, QuoteRate::ONE)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -170,15 +318,20 @@ pub struct Position {
     pub tp: Option<i64>,
     pub leverage: i128,
     pub fees: PositionFees,
+    pub entry_rate: QuoteRate,
 }
 
 impl Position {
-    pub fn unrealized(&self, mark_raw: i64, minor_per_unit: i128) -> Minor {
+    pub fn unrealized_at(&self, mark_raw: i64, minor_per_unit: i128, rate: QuoteRate) -> Minor {
         let diff = match self.side {
             PosSide::Long => mark_raw - self.entry,
             PosSide::Short => self.entry - mark_raw,
         };
-        value_minor(diff, self.qty, self.pd, self.qd, minor_per_unit)
+        value_minor_at(diff, self.qty, self.pd, self.qd, minor_per_unit, rate)
+    }
+
+    pub fn unrealized(&self, mark_raw: i64, minor_per_unit: i128) -> Minor {
+        self.unrealized_at(mark_raw, minor_per_unit, QuoteRate::ONE)
     }
 }
 
@@ -223,6 +376,7 @@ pub enum BrokerError {
     TakeProfitAlreadyReached,
     InvalidLeverage,
     InvalidFees,
+    NoConversionRate,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -334,28 +488,33 @@ impl Account {
         self.positions.values().map(|p| p.margin).sum()
     }
 
-    fn open_pnl(&self, marks: &HashMap<u32, i64>) -> Cents {
+    fn open_pnl(&self, marks: &HashMap<u32, i64>, rate_of: &QuoteRateFn) -> Cents {
         self.positions
             .values()
-            .map(|p| p.unrealized(*marks.get(&p.instrument).unwrap_or(&p.entry), self.minor()))
+            .map(|p| {
+                let mark = *marks.get(&p.instrument).unwrap_or(&p.entry);
+                let rate = rate_of(p.instrument, Some(mark), marks).unwrap_or(p.entry_rate);
+                p.unrealized_at(mark, self.minor(), rate)
+            })
             .sum()
     }
 
-    fn equity(&self, marks: &HashMap<u32, i64>) -> Cents {
-        self.balance + self.open_pnl(marks)
+    fn equity(&self, marks: &HashMap<u32, i64>, rate_of: &QuoteRateFn) -> Cents {
+        self.balance + self.open_pnl(marks, rate_of)
     }
 
-    fn free_margin(&self, marks: &HashMap<u32, i64>) -> Cents {
-        self.equity(marks) - self.used_margin()
+    fn free_margin(&self, marks: &HashMap<u32, i64>, rate_of: &QuoteRateFn) -> Cents {
+        self.equity(marks, rate_of) - self.used_margin()
     }
 
     fn note_margin_call(
         &mut self,
         marks: &HashMap<u32, i64>,
+        rate_of: &QuoteRateFn<'_>,
         call_pct: i128,
         rearm_band_pct: i128,
     ) -> Option<i128> {
-        let Some(level) = self.margin_level_pct(marks) else {
+        let Some(level) = self.margin_level_pct(marks, rate_of) else {
             self.margin_called = false;
             return None;
         };
@@ -373,9 +532,9 @@ impl Account {
         Some(level)
     }
 
-    fn margin_level_pct(&self, marks: &HashMap<u32, i64>) -> Option<i128> {
+    fn margin_level_pct(&self, marks: &HashMap<u32, i64>, rate_of: &QuoteRateFn) -> Option<i128> {
         let used = self.used_margin();
-        (used > 0).then(|| self.equity(marks) * 100 / used)
+        (used > 0).then(|| self.equity(marks, rate_of) * 100 / used)
     }
 
     fn log(&mut self, e: EventKind) {
@@ -394,10 +553,11 @@ impl Account {
         rates: Fees,
         protect: bool,
         realized: Minor,
+        conv: QuoteRate,
     ) {
         let minor = self.minor();
         if rates.markup_bps > 0 {
-            let amount = markup_amount(market, exec, qty, pd, qd, minor);
+            let amount = markup_amount_at(market, exec, qty, pd, qd, minor, conv);
             if let Some(p) = self.positions.get_mut(&id) {
                 p.fees.markup += amount;
             }
@@ -408,7 +568,7 @@ impl Account {
                 amount,
             });
         }
-        let due = commission_for(exec, qty, pd, qd, rates.commission_bps, minor);
+        let due = commission_for_at(exec, qty, pd, qd, rates.commission_bps, minor, conv);
         if due > 0 {
             let amount = if protect {
                 due.min((self.balance + realized).max(0))
@@ -444,6 +604,7 @@ impl Account {
         &mut self,
         t: Terms,
         marks: &HashMap<u32, i64>,
+        rate_of: &QuoteRateFn<'_>,
         instrument: u32,
         side: PosSide,
         qty: i64,
@@ -457,12 +618,12 @@ impl Account {
             refuse_levels_already_reached(side, m, sl, tp)?;
         }
         match self.model {
-            PositionModel::Hedging => {
-                self.open_new(t, marks, instrument, side, qty, market, pd, qd, sl, tp)
-            }
-            PositionModel::Netting => {
-                self.open_netting(t, marks, instrument, side, qty, market, pd, qd, sl, tp)
-            }
+            PositionModel::Hedging => self.open_new(
+                t, marks, rate_of, instrument, side, qty, market, pd, qd, sl, tp,
+            ),
+            PositionModel::Netting => self.open_netting(
+                t, marks, rate_of, instrument, side, qty, market, pd, qd, sl, tp,
+            ),
         }
     }
 
@@ -471,6 +632,7 @@ impl Account {
         &mut self,
         t: Terms,
         marks: &HashMap<u32, i64>,
+        rate_of: &QuoteRateFn<'_>,
         instrument: u32,
         side: PosSide,
         qty: i64,
@@ -482,9 +644,11 @@ impl Account {
     ) -> Result<u64, BrokerError> {
         let lev = t.lev;
         let exec = apply_markup(side == PosSide::Long, market, t.fees.markup_bps);
-        let margin = margin_for(exec, qty, pd, qd, lev, self.minor());
-        let commission = commission_for(exec, qty, pd, qd, t.fees.commission_bps, self.minor());
-        if self.free_margin(marks) < margin + commission {
+        let conv = rate_of(instrument, Some(exec), marks).ok_or(BrokerError::NoConversionRate)?;
+        let margin = margin_for_at(exec, qty, pd, qd, lev, self.minor(), conv);
+        let commission =
+            commission_for_at(exec, qty, pd, qd, t.fees.commission_bps, self.minor(), conv);
+        if self.free_margin(marks, rate_of) < margin + commission {
             return Err(BrokerError::InsufficientMargin);
         }
         self.next_id += 1;
@@ -504,6 +668,7 @@ impl Account {
                 tp,
                 leverage: lev,
                 fees: PositionFees::snapshot(t.fees),
+                entry_rate: conv,
             },
         );
         self.log(EventKind::PositionOpened {
@@ -517,8 +682,9 @@ impl Account {
             sl,
             tp,
             lev,
+            conv,
         });
-        self.book_execution(id, market, exec, qty, pd, qd, t.fees, t.protect, 0);
+        self.book_execution(id, market, exec, qty, pd, qd, t.fees, t.protect, 0, conv);
         Ok(id)
     }
 
@@ -527,6 +693,7 @@ impl Account {
         &mut self,
         t: Terms,
         marks: &HashMap<u32, i64>,
+        rate_of: &QuoteRateFn<'_>,
         instrument: u32,
         side: PosSide,
         qty: i64,
@@ -542,7 +709,9 @@ impl Account {
             .find(|p| p.instrument == instrument)
             .map(|p| p.id);
         let Some(pos_id) = existing else {
-            return self.open_new(t, marks, instrument, side, qty, market, pd, qd, sl, tp);
+            return self.open_new(
+                t, marks, rate_of, instrument, side, qty, market, pd, qd, sl, tp,
+            );
         };
         let cur = self
             .positions
@@ -551,21 +720,25 @@ impl Account {
             .clone();
         let rates = cur.fees.rates();
         let exec = apply_markup(side == PosSide::Long, market, rates.markup_bps);
+        let conv = rate_of(instrument, Some(exec), marks).ok_or(BrokerError::NoConversionRate)?;
 
         if cur.side == side {
             let new_qty = cur.qty + qty;
             let new_entry = merged_entry(cur.qty, cur.entry, qty, exec);
-            let new_margin = margin_for(new_entry, new_qty, pd, qd, cur.leverage, self.minor());
+            let new_margin =
+                margin_for_at(new_entry, new_qty, pd, qd, cur.leverage, self.minor(), conv);
             let extra = new_margin - cur.margin;
-            let commission = commission_for(exec, qty, pd, qd, rates.commission_bps, self.minor());
+            let commission =
+                commission_for_at(exec, qty, pd, qd, rates.commission_bps, self.minor(), conv);
             let need = extra.max(0) + commission;
-            if need > 0 && self.free_margin(marks) < need {
+            if need > 0 && self.free_margin(marks, rate_of) < need {
                 return Err(BrokerError::InsufficientMargin);
             }
             let p = self.positions.get_mut(&pos_id).expect("позиция на месте");
             p.qty = new_qty;
             p.entry = new_entry;
             p.margin = new_margin;
+            p.entry_rate = conv;
             if sl.is_some() {
                 p.sl = sl;
             }
@@ -578,13 +751,14 @@ impl Account {
                 add_entry: exec,
                 sl,
                 tp,
+                conv,
             });
-            self.book_execution(pos_id, market, exec, qty, pd, qd, rates, t.protect, 0);
+            self.book_execution(pos_id, market, exec, qty, pd, qd, rates, t.protect, 0, conv);
             return Ok(pos_id);
         }
 
         let closing = qty.min(cur.qty);
-        let pnl = realized_on_close(
+        let pnl = realized_on_close_at(
             cur.side,
             cur.entry,
             exec,
@@ -592,9 +766,10 @@ impl Account {
             cur.pd,
             cur.qd,
             self.minor(),
+            conv,
         );
         self.book_execution(
-            pos_id, market, exec, closing, cur.pd, cur.qd, rates, t.protect, pnl,
+            pos_id, market, exec, closing, cur.pd, cur.qd, rates, t.protect, pnl, conv,
         );
         let fees = self.take_deal_fees(pos_id, market);
         self.balance += pnl;
@@ -617,11 +792,12 @@ impl Account {
             let minor = self.minor();
             let p = self.positions.get_mut(&pos_id).expect("позиция на месте");
             p.qty = left;
-            p.margin = margin_for(p.entry, left, p.pd, p.qd, p.leverage, minor);
+            p.margin = margin_for_at(p.entry, left, p.pd, p.qd, p.leverage, minor, p.entry_rate);
             self.log(EventKind::PositionReduced {
                 id: pos_id,
                 qty: closing,
                 exit: exec,
+                conv,
             });
             return Ok(pos_id);
         }
@@ -633,32 +809,42 @@ impl Account {
             cause: CloseCause::Netting,
             level: None,
             across_gap: false,
+            conv,
         });
         let remainder = qty - closing;
         if remainder > 0 {
             return self.open_new(
-                t, marks, instrument, side, remainder, market, pd, qd, sl, tp,
+                t, marks, rate_of, instrument, side, remainder, market, pd, qd, sl, tp,
             );
         }
         Ok(pos_id)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn close_pos(
         &mut self,
         id: u64,
         market: i64,
+        marks: &HashMap<u32, i64>,
+        rate_of: &QuoteRateFn<'_>,
         level: Option<i64>,
         across_gap: bool,
         cause: CloseCause,
         protect: bool,
-    ) -> Option<Cents> {
+    ) -> Result<Cents, BrokerError> {
         let minor = self.minor();
-        let pos = self.positions.get(&id)?.clone();
+        let pos = self
+            .positions
+            .get(&id)
+            .ok_or(BrokerError::UnknownPosition)?
+            .clone();
         let rates = pos.fees.rates();
         let exec = apply_markup(pos.side == PosSide::Short, market, rates.markup_bps);
-        let pnl = pos.unrealized(exec, minor);
+        let conv =
+            rate_of(pos.instrument, Some(exec), marks).ok_or(BrokerError::NoConversionRate)?;
+        let pnl = pos.unrealized_at(exec, minor, conv);
         self.book_execution(
-            id, market, exec, pos.qty, pos.pd, pos.qd, rates, protect, pnl,
+            id, market, exec, pos.qty, pos.pd, pos.qd, rates, protect, pnl, conv,
         );
         let fees = self.take_deal_fees(id, market);
         self.positions.remove(&id);
@@ -682,8 +868,9 @@ impl Account {
             cause,
             level,
             across_gap,
+            conv,
         });
-        Some(pnl)
+        Ok(pnl)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -692,6 +879,7 @@ impl Account {
         t: Terms,
         mv: &MarketView<'_>,
         class_of: &dyn Fn(u32) -> Option<LevClass>,
+        rate_of: &QuoteRateFn<'_>,
         user: UserId,
         across_gap: bool,
         stop_out_pct: Option<i128>,
@@ -718,6 +906,9 @@ impl Account {
                             close_only_hit.push(p.clone());
                             return false;
                         }
+                        return true;
+                    }
+                    if !frozen && rate_of(p.instrument, Some(m), marks).is_none() {
                         return true;
                     }
                     fire.push(p.clone());
@@ -757,6 +948,7 @@ impl Account {
             let _ = self.try_open(
                 at,
                 marks,
+                rate_of,
                 p.instrument,
                 p.side,
                 p.qty,
@@ -775,31 +967,42 @@ impl Account {
                 let tp_hit = pos
                     .tp
                     .is_some_and(|tp| take_profit_reached(pos.side, m, tp));
-                if sl_hit {
-                    to_close.push((
-                        pos.id,
-                        pos.instrument,
-                        m,
-                        pos.sl.unwrap(),
-                        CloseCause::StopLoss,
-                    ));
-                } else if tp_hit {
-                    to_close.push((
-                        pos.id,
-                        pos.instrument,
-                        m,
-                        pos.tp.unwrap(),
-                        CloseCause::TakeProfit,
-                    ));
+                if (sl_hit || tp_hit) && rate_of(pos.instrument, Some(m), marks).is_some() {
+                    if sl_hit {
+                        to_close.push((
+                            pos.id,
+                            pos.instrument,
+                            m,
+                            pos.sl.unwrap(),
+                            CloseCause::StopLoss,
+                        ));
+                    } else if tp_hit {
+                        to_close.push((
+                            pos.id,
+                            pos.instrument,
+                            m,
+                            pos.tp.unwrap(),
+                            CloseCause::TakeProfit,
+                        ));
+                    }
                 }
             }
         }
         let closed_any = !to_close.is_empty();
         for (id, instrument, exec, level, cause) in to_close {
-            self.close_pos(id, exec, Some(level), gap_of(instrument), cause, t.protect);
+            let _ = self.close_pos(
+                id,
+                exec,
+                marks,
+                rate_of,
+                Some(level),
+                gap_of(instrument),
+                cause,
+                t.protect,
+            );
         }
 
-        let stopped_out = self.run_stop_out(mv, across_gap, stop_out_pct, t.protect);
+        let stopped_out = self.run_stop_out(mv, rate_of, across_gap, stop_out_pct, t.protect);
         let compensated = self.cover_negative_balance(protect_negative);
 
         rejected_any || fired_any || closed_any || stopped_out || compensated
@@ -818,6 +1021,7 @@ impl Account {
     fn run_stop_out(
         &mut self,
         mv: &MarketView<'_>,
+        rate_of: &QuoteRateFn<'_>,
         across_gap: bool,
         stop_out_pct: Option<i128>,
         protect: bool,
@@ -832,23 +1036,37 @@ impl Account {
             if used <= 0 {
                 break;
             }
-            if self.equity(mv.marks) * 100 > threshold * used {
+            if self.equity(mv.marks, rate_of) * 100 > threshold * used {
                 break;
             }
             let worst = self
                 .positions
                 .values()
                 .filter_map(|p| {
-                    mv.exec
-                        .get(&p.instrument)
-                        .map(|m| (p.id, p.instrument, *m, p.unrealized(*m, minor)))
+                    let &m = mv.exec.get(&p.instrument)?;
+                    let rate = rate_of(p.instrument, Some(m), mv.marks)?;
+                    Some((p.id, p.instrument, m, p.unrealized_at(m, minor, rate)))
                 })
                 .min_by_key(|(_, _, _, pnl)| *pnl);
             let Some((id, instrument, mark, _)) = worst else {
                 break;
             };
             let gap = across_gap || mv.gap.contains(&instrument);
-            self.close_pos(id, mark, None, gap, CloseCause::StopOut, protect);
+            if self
+                .close_pos(
+                    id,
+                    mark,
+                    mv.marks,
+                    rate_of,
+                    None,
+                    gap,
+                    CloseCause::StopOut,
+                    protect,
+                )
+                .is_err()
+            {
+                break;
+            }
             closed = true;
         }
         closed
@@ -872,6 +1090,7 @@ pub struct Broker {
     margin_call_pct: Option<i128>,
     margin_call_rearm_band_pct: i128,
     class_of: Option<InstrumentClassOf>,
+    rate_of: Option<QuoteRateOf>,
 }
 
 impl Broker {
@@ -885,12 +1104,43 @@ impl Broker {
             margin_call_rearm_band_pct: 0,
             protect_negative_balance: false,
             class_of: None,
+            rate_of: None,
         }
     }
 
     pub fn with_instrument_classes(mut self, class_of: InstrumentClassOf) -> Self {
         self.class_of = Some(class_of);
         self
+    }
+
+    pub fn with_quote_rate(mut self, rate_of: QuoteRateOf) -> Self {
+        self.rate_of = Some(rate_of);
+        self
+    }
+
+    pub fn quote_rate(
+        &self,
+        instrument: u32,
+        override_price: Option<i64>,
+        marks: &HashMap<u32, i64>,
+    ) -> Option<QuoteRate> {
+        match &self.rate_of {
+            Some(f) => f(instrument, override_price, marks),
+            None => Some(QuoteRate::ONE),
+        }
+    }
+
+    pub fn position_unrealized(
+        &self,
+        pos: &Position,
+        mark_raw: i64,
+        marks: &HashMap<u32, i64>,
+        minor_per_unit: i128,
+    ) -> Minor {
+        let rate = self
+            .quote_rate(pos.instrument, Some(mark_raw), marks)
+            .unwrap_or(pos.entry_rate);
+        pos.unrealized_at(mark_raw, minor_per_unit, rate)
     }
 
     pub fn instrument_class(&self, instrument: u32) -> Option<LevClass> {
@@ -938,9 +1188,14 @@ impl Broker {
             return Vec::new();
         };
         let band = self.margin_call_rearm_band_pct;
+        let rates = self.rate_of.clone();
+        let rate_of = |inst: u32, ov: Option<i64>, m: &HashMap<u32, i64>| match &rates {
+            Some(f) => f(inst, ov, m),
+            None => Some(QuoteRate::ONE),
+        };
         let mut out = Vec::new();
         for (user, a) in self.accounts.iter_mut() {
-            if let Some(level) = a.note_margin_call(marks, call, band) {
+            if let Some(level) = a.note_margin_call(marks, &rate_of, call, band) {
                 out.push((*user, level));
             }
         }
@@ -1024,13 +1279,19 @@ impl Broker {
             .unwrap_or(0)
     }
     pub fn free_margin(&self, user: UserId, marks: &HashMap<u32, i64>) -> Option<Cents> {
-        self.accounts.get(&user).map(|a| a.free_margin(marks))
+        let rate_of =
+            |inst: u32, ov: Option<i64>, m: &HashMap<u32, i64>| self.quote_rate(inst, ov, m);
+        self.accounts
+            .get(&user)
+            .map(|a| a.free_margin(marks, &rate_of))
     }
 
     pub fn margin_level_pct(&self, user: UserId, marks: &HashMap<u32, i64>) -> Option<i128> {
+        let rate_of =
+            |inst: u32, ov: Option<i64>, m: &HashMap<u32, i64>| self.quote_rate(inst, ov, m);
         self.accounts
             .get(&user)
-            .and_then(|a| a.margin_level_pct(marks))
+            .and_then(|a| a.margin_level_pct(marks, &rate_of))
     }
     pub fn positions(&self, user: UserId) -> Vec<Position> {
         self.accounts
@@ -1051,19 +1312,11 @@ impl Broker {
             .unwrap_or_default()
     }
     pub fn open_pnl(&self, user: UserId, marks: &HashMap<u32, i64>) -> Cents {
+        let rate_of =
+            |inst: u32, ov: Option<i64>, m: &HashMap<u32, i64>| self.quote_rate(inst, ov, m);
         self.accounts
             .get(&user)
-            .map(|a| {
-                a.positions
-                    .values()
-                    .map(|p| {
-                        p.unrealized(
-                            *marks.get(&p.instrument).unwrap_or(&p.entry),
-                            a.profile.currency.minor_per_unit(),
-                        )
-                    })
-                    .sum()
-            })
+            .map(|a| a.open_pnl(marks, &rate_of))
             .unwrap_or(0)
     }
     pub fn equity(&self, user: UserId, marks: &HashMap<u32, i64>) -> Option<Cents> {
@@ -1087,20 +1340,49 @@ impl Broker {
         let platform = self.leverage;
         let protect = self.protect_negative_balance;
         let class = self.instrument_class(instrument);
+        let rates = self.rate_of.clone();
+        let rate_of = |inst: u32, ov: Option<i64>, m: &HashMap<u32, i64>| match &rates {
+            Some(f) => f(inst, ov, m),
+            None => Some(QuoteRate::ONE),
+        };
         let a = self.acct(user);
         let t = Terms {
             lev: a.lev_for(a.leverage.unwrap_or(platform), class),
             fees: a.fees,
             protect,
         };
-        a.try_open(t, marks, instrument, side, qty, entry, pd, qd, sl, tp)
+        a.try_open(
+            t, marks, &rate_of, instrument, side, qty, entry, pd, qd, sl, tp,
+        )
+    }
+
+    pub fn close_with_marks(
+        &mut self,
+        user: UserId,
+        id: u64,
+        mark: i64,
+        marks: &HashMap<u32, i64>,
+    ) -> Result<Cents, BrokerError> {
+        let protect = self.protect_negative_balance;
+        let rates = self.rate_of.clone();
+        let rate_of = |inst: u32, ov: Option<i64>, m: &HashMap<u32, i64>| match &rates {
+            Some(f) => f(inst, ov, m),
+            None => Some(QuoteRate::ONE),
+        };
+        self.acct(user).close_pos(
+            id,
+            mark,
+            marks,
+            &rate_of,
+            None,
+            false,
+            CloseCause::Command,
+            protect,
+        )
     }
 
     pub fn close(&mut self, user: UserId, id: u64, mark: i64) -> Result<Cents, BrokerError> {
-        let protect = self.protect_negative_balance;
-        self.acct(user)
-            .close_pos(id, mark, None, false, CloseCause::Command, protect)
-            .ok_or(BrokerError::UnknownPosition)
+        self.close_with_marks(user, id, mark, &HashMap::new())
     }
 
     pub fn deposit(&mut self, user: UserId, amount: Cents) -> Cents {
@@ -1270,6 +1552,11 @@ impl Broker {
         let protect = self.protect_negative_balance;
         let classes = self.class_of.clone();
         let class_of = |id: u32| classes.as_ref().and_then(|f| f(id));
+        let rates = self.rate_of.clone();
+        let rate_of = |inst: u32, ov: Option<i64>, m: &HashMap<u32, i64>| match &rates {
+            Some(f) => f(inst, ov, m),
+            None => Some(QuoteRate::ONE),
+        };
         let mut changed = Vec::new();
         for (user, a) in self.accounts.iter_mut() {
             let t = Terms {
@@ -1278,7 +1565,9 @@ impl Broker {
                 protect,
             };
             let is_frozen = frozen.contains(user);
-            if a.run_triggers(t, mv, &class_of, *user, across_gap, stop_out, is_frozen) {
+            if a.run_triggers(
+                t, mv, &class_of, &rate_of, *user, across_gap, stop_out, is_frozen,
+            ) {
                 changed.push(*user);
             }
         }
@@ -1514,7 +1803,17 @@ pub fn check_snapshot(snap: &AccountSnapshot) -> Vec<Violation> {
     let minor = snap.profile.currency.minor_per_unit();
     for p in &snap.positions {
         let lev = p.leverage.max(1);
-        let expected = value_minor(p.entry, p.qty, p.pd, p.qd, minor) / lev;
+        if p.entry_rate.num <= 0 || p.entry_rate.den <= 0 {
+            v(
+                &mut out,
+                format!(
+                    "позиция {}: некорректный курс конвертации {}/{}",
+                    p.id, p.entry_rate.num, p.entry_rate.den
+                ),
+            );
+            continue;
+        }
+        let expected = margin_for_at(p.entry, p.qty, p.pd, p.qd, lev, minor, p.entry_rate);
         if p.margin != expected {
             v(
                 &mut out,
@@ -1633,6 +1932,7 @@ mod invariant_tests {
             tp: None,
             leverage: 1,
             fees: Default::default(),
+            entry_rate: QuoteRate::ONE,
         }
     }
 
@@ -3667,5 +3967,226 @@ mod class_leverage_tests {
         }
         assert_eq!(LevClass::parse("fx"), None);
         assert_eq!(LevClass::parse("other"), None);
+    }
+}
+
+#[cfg(test)]
+mod quote_conversion_tests {
+    use super::*;
+    use crate::journal::{audit, Journal, JournalStatus, Origin};
+
+    const U: UserId = UserId(1);
+    const USDJPY: u32 = 17;
+    const EURHUF: u32 = 24;
+    const EURUSD: u32 = 10;
+
+    fn fx_rates() -> QuoteRateOf {
+        Arc::new(|inst, override_price, marks| match inst {
+            USDJPY => {
+                let p = override_price.or_else(|| marks.get(&USDJPY).copied())?;
+                if p <= 0 {
+                    return None;
+                }
+                QuoteRate::from_ratio_u128(1_000, p as u128)
+            }
+            EURHUF => {
+                let huf = override_price.or_else(|| marks.get(&EURHUF).copied())?;
+                let eurusd = marks.get(&EURUSD).copied()?;
+                if huf <= 0 || eurusd <= 0 {
+                    return None;
+                }
+                // EURUSD (pd=5) / EURHUF (pd=3) => (eurusd * 10^3) / (huf * 10^5) = eurusd / (huf * 100)
+                QuoteRate::from_ratio_u128(eurusd as u128, huf as u128 * 100)
+            }
+            _ => Some(QuoteRate::ONE),
+        })
+    }
+
+    fn sync_journal(b: &mut Broker, j: &mut Journal) {
+        let evs = b.take_events(U);
+        let sealed = j.seal(1_700_000_000_000, &Origin::Client, &evs);
+        for e in sealed {
+            j.commit(e).unwrap();
+        }
+        assert_eq!(audit(j, &b.snapshot(U)), JournalStatus::Reconciled);
+        assert_eq!(check_snapshot(&b.snapshot(U)), vec![]);
+    }
+
+    #[test]
+    fn usdjpy_micro_lot_opens_on_100_usd_balance_with_exact_margin_and_pnl() {
+        let mut b = Broker::new(10_000, 50).with_quote_rate(fx_rates());
+        let mut j = Journal::new(10_000);
+        b.open_account(U);
+        sync_journal(&mut b, &mut j);
+
+        // 0.01 lot USD/JPY = 1000 USD base, entry = 161.192 (pd=3, qd=0), leverage 1:50 => margin = $20.00 (2000 cents)
+        let marks = HashMap::from([(USDJPY, 161_192)]);
+        let id = b
+            .open(
+                U,
+                &marks,
+                USDJPY,
+                PosSide::Long,
+                1000,
+                161_192,
+                3,
+                0,
+                None,
+                None,
+            )
+            .expect("0.01 лот USD/JPY обязан открыться на $100 с плечом 1:50");
+        sync_journal(&mut b, &mut j);
+
+        assert_eq!(
+            b.used_margin(U),
+            2_000,
+            "маржа 0.01 лота при 1:50 = ровно $20.00"
+        );
+        assert_eq!(b.free_margin(U, &marks), Some(8_000));
+        assert_eq!(b.open_pnl(U, &marks), 0);
+
+        // +1 JPY move: 161.192 -> 162.192 => +1000 JPY / 162.192 = +$6.1655 -> 616 cents
+        let marks_up = HashMap::from([(USDJPY, 162_192)]);
+        assert_eq!(b.open_pnl(U, &marks_up), 616);
+        assert_eq!(b.equity(U, &marks_up), Some(10_616));
+
+        let pnl = b
+            .close_with_marks(U, id, 162_192, &marks_up)
+            .expect("закрытие по новому курсу");
+        sync_journal(&mut b, &mut j);
+        assert_eq!(pnl, 616);
+        assert_eq!(b.balance(U), Some(10_616));
+        assert_eq!(b.used_margin(U), 0);
+    }
+
+    #[test]
+    fn eurhuf_cross_scales_notional_fees_and_fails_closed_without_eurusd() {
+        let mut b = Broker::new(10_000, 50).with_quote_rate(fx_rates());
+        let mut j = Journal::new(10_000);
+        b.open_account(U);
+        b.set_account_fees(
+            U,
+            Fees {
+                markup_bps: 0,
+                commission_bps: 10,
+            },
+        )
+        .unwrap();
+        sync_journal(&mut b, &mut j);
+
+        // Without EURUSD in marks, EURHUF must fail closed with NoConversionRate
+        let no_eur = HashMap::from([(EURHUF, 398_500)]);
+        assert_eq!(
+            b.open(
+                U,
+                &no_eur,
+                EURHUF,
+                PosSide::Long,
+                1000,
+                398_500,
+                3,
+                0,
+                None,
+                None
+            ),
+            Err(BrokerError::NoConversionRate)
+        );
+
+        // With EURUSD = 1.08566 (pd=5) and EURHUF = 398.500 (pd=3):
+        // 0.01 lot EURHUF = 1000 EUR = $1085.66 notional; margin at 1:50 = $21.71 (2171 cents);
+        // commission 10 bps (0.1%) of $1085.66 = $1.08566 -> rounds to nearest = $1.09 (109 cents).
+        let marks = HashMap::from([(EURHUF, 398_500), (EURUSD, 108_566)]);
+        let id = b
+            .open(
+                U,
+                &marks,
+                EURHUF,
+                PosSide::Long,
+                1000,
+                398_500,
+                3,
+                0,
+                None,
+                None,
+            )
+            .expect("EUR/HUF открывается при наличии EUR/USD");
+        sync_journal(&mut b, &mut j);
+        assert_eq!(b.used_margin(U), 2_171);
+        assert_eq!(b.balance(U), Some(10_000 - 109));
+
+        // Closing without EURUSD fails closed
+        assert_eq!(
+            b.close_with_marks(U, id, 399_500, &no_eur),
+            Err(BrokerError::NoConversionRate)
+        );
+        // Closing with EURUSD succeeds: +1 HUF * 1000 = +1000 HUF => 1000 * 1.08566 / 399.500 = $2.717 -> 271 cents
+        let close_marks = HashMap::from([(EURHUF, 399_500), (EURUSD, 108_566)]);
+        let pnl = b.close_with_marks(U, id, 399_500, &close_marks).unwrap();
+        sync_journal(&mut b, &mut j);
+        assert_eq!(pnl, 271);
+    }
+
+    #[test]
+    fn netting_increase_and_reduce_preserve_conversion_and_reconcile() {
+        let mut b = Broker::new(10_000, 50).with_quote_rate(fx_rates());
+        let mut j = Journal::new(10_000);
+        b.open_account(U);
+        assert!(b.adopt_model(U, PositionModel::Netting));
+        sync_journal(&mut b, &mut j);
+
+        let m1 = HashMap::from([(USDJPY, 150_000)]);
+        b.open(
+            U,
+            &m1,
+            USDJPY,
+            PosSide::Long,
+            1000,
+            150_000,
+            3,
+            0,
+            None,
+            None,
+        )
+        .unwrap();
+        sync_journal(&mut b, &mut j);
+        assert_eq!(b.used_margin(U), 2_000);
+
+        // Add another 0.01 lot at 160.000 => merged entry = 155.000, conv = 1000/160000 = 1/160
+        let m2 = HashMap::from([(USDJPY, 160_000)]);
+        b.open(
+            U,
+            &m2,
+            USDJPY,
+            PosSide::Long,
+            1000,
+            160_000,
+            3,
+            0,
+            None,
+            None,
+        )
+        .unwrap();
+        sync_journal(&mut b, &mut j);
+        assert_eq!(b.positions(U).len(), 1);
+        assert_eq!(b.positions(U)[0].qty, 2000);
+
+        // Partial close (reduce by 1000) at 165.000
+        let m3 = HashMap::from([(USDJPY, 165_000)]);
+        b.open(
+            U,
+            &m3,
+            USDJPY,
+            PosSide::Short,
+            1000,
+            165_000,
+            3,
+            0,
+            None,
+            None,
+        )
+        .unwrap();
+        sync_journal(&mut b, &mut j);
+        assert_eq!(b.positions(U).len(), 1);
+        assert_eq!(b.positions(U)[0].qty, 1000);
     }
 }
