@@ -378,3 +378,62 @@ test('плечо в панели сделки — по категории выб
   assert.equal((await lev()).deal, '1:10', 'категории нет в таблице — базовое');
   assert.deepEqual(term.errors, []);
 });
+
+test('режим USD считает введённую сумму маржой с учётом плеча (USD/JPY 1:200)', async (t) => {
+  const usdjpy = {
+    id: 7, symbol: 'USDJPY', canonical: 'USDJPY', name: 'US Dollar / Japanese Yen', category: 'forex',
+    base: 7, quote: 100, price_decimals: 3, qty_decimals: 0,
+    tick_size: 1, qty_step: 1000, min_qty: 1000, contract_size: '100000', lot_decimals: 2,
+    last: 161520, bid: 161516, ask: 161524, high: 162000, change: 0.24,
+    has_depth: false, has_trades: false, has_1s: false, mode: 'trade',
+    market: { status: 'open', next_open: null, reason: null, tradable: true },
+  };
+  const term = await open(t, {
+    tag: '-usd-margin',
+    routes: {
+      '/instruments': () => [...wave2Routes()['/instruments'](), usdjpy],
+      '/candles/7': () => [{ time: Math.floor(Date.now() / 1000) - 3600, open: 161000, high: 162000, low: 160500, close: 161520, volume: null }],
+      '/stats/7': () => [{ tf: 3600, change: 0.24 }],
+      '/account': () => ({
+        opened: true, balance: 10000, equity: 10000, used_margin: 0, free_margin: 10000, open_pnl: 0,
+        model: 'hedging', leverage: 50, leverage_classes: { forex: 200 }, kind: 'demo', min_stop_bps: 0,
+      }),
+    },
+  });
+  await pick(term, 7);
+  await term.page.click('#unitUsd');
+  await settle(term.page, 300);
+
+  const afterSwitch = await term.page.evaluate(() => ({
+    val: /** @type {HTMLInputElement} */ (document.getElementById('lot')).value,
+    eq: document.getElementById('sizeEq').textContent,
+    m: document.getElementById('marginEq').textContent,
+    buyOff: /** @type {HTMLButtonElement} */ (document.getElementById('btnBuy')).disabled,
+  }));
+  assert.equal(afterSwitch.val, '5', '0.01 лота USD/JPY при 1:200 переводится в $5 маржи');
+  assert.match(afterSwitch.eq, /0,01 лот/, `эквивалент в лотах: «${afterSwitch.eq}»`);
+  assert.match(afterSwitch.m, /1\s?000,00/, `номинал с плечом: «${afterSwitch.m}»`);
+  assert.equal(afterSwitch.buyOff, false, 'кнопка покупки активна при $5 маржи');
+
+  await term.page.click('#btnBuy');
+  await settle(term.page, 500);
+  const posted = hits(term.seen, '/deals', 'POST').map((r) => JSON.parse(r.body));
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].qty, 1000, 'на сервер уходит ровно 0.01 лота (1000 единиц)');
+
+  // 10% от $100 баланса = $10 маржи × 200 = $2000 номинала = 0.02 лота
+  await term.page.click('#shares [data-share="10"]');
+  await settle(term.page, 300);
+  const share10 = await term.page.evaluate(() => ({
+    val: /** @type {HTMLInputElement} */ (document.getElementById('lot')).value,
+    eq: document.getElementById('sizeEq').textContent,
+  }));
+  assert.equal(share10.val, '10');
+  assert.match(share10.eq, /0,02 лот/, `10% маржи при 1:200: «${share10.eq}»`);
+
+  await term.page.click('#unitLot');
+  await settle(term.page, 300);
+  const backLot = await term.page.evaluate(() => /** @type {HTMLInputElement} */ (document.getElementById('lot')).value);
+  assert.equal(backLot, '0.02');
+  assert.deepEqual(term.errors, []);
+});
