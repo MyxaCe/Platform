@@ -44,7 +44,27 @@ fn summary_of(
         s.profile, s.balance, s.next_id, s.model, s.leverage, s.fees
     );
     for p in &s.positions {
-        out += &format!("position {:?} symbol={}\n", p, sym(p.instrument));
+        assert_eq!(
+            p.entry_rate,
+            broker::QuoteRate::ONE,
+            "у исторических позиций 82bf4a0 курс конвертации обязан быть 1/1"
+        );
+        out += &format!(
+            "position Position {{ id: {}, instrument: {}, side: {:?}, qty: {}, entry: {}, pd: {}, qd: {}, margin: {}, sl: {:?}, tp: {:?}, leverage: {}, fees: {:?} }} symbol={}\n",
+            p.id,
+            p.instrument,
+            p.side,
+            p.qty,
+            p.entry,
+            p.pd,
+            p.qd,
+            p.margin,
+            p.sl,
+            p.tp,
+            p.leverage,
+            p.fees,
+            sym(p.instrument)
+        );
     }
     for p in &s.pendings {
         out += &format!("pending {:?} symbol={}\n", p, sym(p.instrument));
