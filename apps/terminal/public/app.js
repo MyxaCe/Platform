@@ -1028,9 +1028,10 @@ function updateSizeEq() {
   if (sizeUnit === 'usd') {
     const effLev = lev || 1;
     const eqUnits = raw > 0 ? Sizing.toUnits(it, raw) : (v * effLev) / usdPrice;
-    el.textContent = `≈ ${cs ? I18N.num(eqUnits / cs, Sizing.lotDecimals(it)) : I18N.num(eqUnits, qdec(it.id))} ${base}`;
+    const lotTxt = `≈ ${cs ? I18N.num(eqUnits / cs, Sizing.lotDecimals(it)) : I18N.num(eqUnits, qdec(it.id))} ${base}`;
     const notional = eqUnits * usdPrice;
-    mEl.textContent = notional > 0 ? `${T('f.notional')} ≈ ${usd(Math.round(notional * 100))}` : '';
+    el.textContent = notional > 0 ? `${lotTxt} · ${T('f.notional')} ≈ ${usd(Math.round(notional * 100))}` : lotTxt;
+    mEl.textContent = lev && notional > 0 ? `${T('f.marginReq')} ≈ ${usd(Math.round((notional / lev) * 100))}` : '';
   } else {
     const notional = (cs ? Sizing.toUnits(it, raw) : v) * usdPrice;
     el.textContent = `${T('f.notional')} ≈ ${usd(Math.round(notional * 100))}`;

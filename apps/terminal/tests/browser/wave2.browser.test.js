@@ -412,7 +412,8 @@ test('режим USD считает введённую сумму маржой �
   }));
   assert.equal(afterSwitch.val, '5', '0.01 лота USD/JPY при 1:200 переводится в $5 маржи');
   assert.match(afterSwitch.eq, /0,01 лот/, `эквивалент в лотах: «${afterSwitch.eq}»`);
-  assert.match(afterSwitch.m, /1\s?000,00/, `номинал с плечом: «${afterSwitch.m}»`);
+  assert.match(afterSwitch.eq, /1\s?000,00/, `номинал с плечом: «${afterSwitch.eq}»`);
+  assert.match(afterSwitch.m, /Маржа.*5,00/, `маржа в режиме USD: «${afterSwitch.m}»`);
   assert.equal(afterSwitch.buyOff, false, 'кнопка покупки активна при $5 маржи');
 
   await term.page.click('#btnBuy');
