@@ -196,6 +196,56 @@ test('родитель передаёт handoff-токен — терминал 
   assert.ok(authed.length > 0, 'после обмена торговые ручки зовутся с сессией');
 });
 
+test('в iframe терминал сам шлёт sso.ready и повторяет до получения токена (пропущенный onLoad)', async (t) => {
+  const term = await openTerminal({ pages: { '/parent.html': 'готовится' } });
+  t.after(term.cleanup);
+
+  await term.page.goto(`${term.origin}/parent.html`, { waitUntil: 'domcontentloaded' });
+  await term.page.setContent(parentPage(`${term.origin}/?site=apex-ru`), { waitUntil: 'load' });
+  // Симулируем позднюю гидратацию родителя: первый sso.ready игнорируется,
+  // а на повторный (300 мс) родитель отвечает handoff-токеном.
+  await settle(term.page, 600);
+
+  const readyBefore = await term.page.evaluate(
+    () => window.__got.filter((m) => m && m.type === 'sso.ready').length,
+  );
+  assert.ok(readyBefore >= 2, `ожидали начальный sso.ready и повтор, получили ${readyBefore}`);
+
+  await term.page.evaluate(() => window.__send({ type: 'sso.token', token: 'handoff-late' }));
+  await settle(term.page, 1400);
+
+  const readyAfter = await term.page.evaluate(
+    () => window.__got.filter((m) => m && m.type === 'sso.ready').length,
+  );
+  assert.equal(readyAfter, readyBefore, 'после получения sso.token повторы sso.ready обязаны остановиться');
+
+  const minted = term.seen.find((r) => r.path === '/v1/session' && r.method === 'POST');
+  assert.ok(minted && minted.body.includes('handoff-late'), 'терминал обязан обменять поздний токен на сессию');
+});
+
+test('при 401 от /account терминал просит у родителя свежий токен и восстанавливает сессию', async (t) => {
+  let rejectOnce = true;
+  const term = await withParent(t, {
+    routes: {
+      '/account': (_url, req) => {
+        if (rejectOnce && req.headers.authorization && req.headers.authorization.includes('session-for-handoff-first')) {
+          rejectOnce = false;
+          return { __status: 401, body: { error: 'expired' } };
+        }
+        return { balance: 100000, equity: 100000, margin: 0, free_margin: 100000, unrealized_pnl: 0, open_positions: 0 };
+      },
+    },
+  });
+
+  await term.page.evaluate(() => window.__send({ type: 'sso.token', token: 'handoff-first' }));
+  await settle(term.page, 1800);
+
+  const asked = await term.page.evaluate(
+    () => window.__got.filter((m) => m && m.type === 'token.refresh.request').length,
+  );
+  assert.equal(asked, 1, `после 401 должен уйти ровно один троттлированный token.refresh.request, ушло ${asked}`);
+});
+
 test('сообщение с чужого origin игнорируется', async (t) => {
   const term = await withParent(t, { foreign: true });
 

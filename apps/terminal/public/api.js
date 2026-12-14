@@ -83,6 +83,9 @@
         const r = await fetch(url, { headers: authHeaders() });
         if (r.status === 401 || r.status === 403) {
           status = 'no-session';
+          if (r.status === 401 && window.Sso && window.Sso.requestRefresh) {
+            window.Sso.requestRefresh();
+          }
           return null;
         }
         if (!r.ok) {
@@ -109,8 +112,12 @@
         return { ok: false, status: 401, data: null };
       }
       const res = await mutate(url, method, body);
-      if (res.status === 401 || res.status === 403) status = 'no-session';
-      else if (res.status === 0) status = 'unreachable';
+      if (res.status === 401 || res.status === 403) {
+        status = 'no-session';
+        if (res.status === 401 && window.Sso && window.Sso.requestRefresh) {
+          window.Sso.requestRefresh();
+        }
+      } else if (res.status === 0) status = 'unreachable';
       return res;
     }
 

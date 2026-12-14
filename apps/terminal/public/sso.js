@@ -4,11 +4,22 @@
   const CABINET_KEY = 'terminal:sso.cabinet';
   const RELAUNCH_KEY = 'terminal:sso.relaunchAt';
   const RELAUNCH_MIN_MS = 60 * 1000;
+  const READY_RETRY_MS = [300, 1000, 2500, 5000];
+  const REFRESH_MIN_GAP_MS = 5000;
 
   let sessionToken = null;
   let expiresAt = 0;
   let refreshTimer = null;
   let warnTimer = null;
+  let readyTimer = null;
+  let readyAttempt = 0;
+  let bootstrapped = false;
+  let loggedOut = false;
+  let minting = false;
+  let hadSession = false;
+  let lastRefreshReqAt = 0;
+  let msgHandler = null;
+  let visHandler = null;
   let state = 'none';
   let account = null;
   let cabinet = null;
@@ -104,10 +115,45 @@
 
   function setState(s) { state = s; emit(); }
 
+  function clearReadyTimer() {
+    if (readyTimer) clearTimeout(readyTimer);
+    readyTimer = null;
+  }
+
   function clearTimers() {
     if (refreshTimer) clearTimeout(refreshTimer);
     if (warnTimer) clearTimeout(warnTimer);
+    clearReadyTimer();
     refreshTimer = null; warnTimer = null;
+  }
+
+  function startBootstrap(cfg) {
+    clearReadyTimer();
+    readyAttempt = 0;
+    const step = () => {
+      if (bootstrapped || loggedOut || sessionToken || minting) {
+        clearReadyTimer();
+        return;
+      }
+      postToParent({ type: 'sso.ready' }, cfg);
+      if (readyAttempt < READY_RETRY_MS.length) {
+        const delay = READY_RETRY_MS[readyAttempt++];
+        readyTimer = setTimeout(step, delay);
+      } else {
+        readyTimer = null;
+      }
+    };
+    step();
+  }
+
+  function requestRefresh() {
+    if (mode !== 'iframe' || loggedOut || minting || state === 'failed') return false;
+    if (!origins(cfgRef).length) return false;
+    const now = Date.now();
+    if (now - lastRefreshReqAt < REFRESH_MIN_GAP_MS) return false;
+    lastRefreshReqAt = now;
+    postToParent({ type: 'token.refresh.request' }, cfgRef);
+    return true;
   }
 
   function scheduleRefresh(cfg) {
@@ -115,7 +161,10 @@
     const lead = 2 * 60 * 1000;
     const delay = Math.max(1000, (expiresAt - Date.now()) - lead);
     if (mode === 'iframe') {
-      refreshTimer = setTimeout(() => postToParent({ type: 'token.refresh.request' }, cfg), delay);
+      refreshTimer = setTimeout(() => {
+        lastRefreshReqAt = Date.now();
+        postToParent({ type: 'token.refresh.request' }, cfg);
+      }, delay);
       return;
     }
     warnTimer = setTimeout(() => emit(), delay);
@@ -125,6 +174,8 @@
   }
 
   async function mint(jwt, cfg) {
+    if (minting) return;
+    minting = true;
     const site = cfg.site || new URLSearchParams(location.search).get('site') || '';
     try {
       const r = await fetch('/v1/session', {
@@ -148,12 +199,15 @@
       }
 
       sessionToken = d.token;
+      hadSession = true;
       expiresAt = Date.now() + ttl * 1000;
       scheduleRefresh(cfg);
       setState('ok');
     } catch (e) {
       console.error('[sso] обмен handoff-токена не состоялся', e);
       sessionToken = null; setState('failed');
+    } finally {
+      minting = false;
     }
   }
 
@@ -161,6 +215,9 @@
   async function logout(opts) {
     const t = sessionToken;
     sessionToken = null;
+    bootstrapped = true;
+    loggedOut = true;
+    hadSession = false;
     clearTimers();
     setState('none');
     if (t) { try { await fetch('/v1/session/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + t } }); } catch {  } }
@@ -177,6 +234,11 @@
     cfgRef = cfg;
     const allowed = origins(cfg);
     mode = isTopLevel() ? 'top' : 'iframe';
+    clearTimers();
+    bootstrapped = false;
+    loggedOut = false;
+    hadSession = false;
+    lastRefreshReqAt = 0;
 
     const frag = parseFragment(location.hash);
     if (frag.any) {
@@ -190,24 +252,52 @@
     cabinet = pickCabinet([frag.cabinet, ref, ss.get(CABINET_KEY)], allowed);
     if (cabinet) ss.set(CABINET_KEY, cabinet);
 
-    window.addEventListener('message', (e) => {
+    if (msgHandler) window.removeEventListener('message', msgHandler);
+    msgHandler = (e) => {
       if (allowed.length && !allowed.includes(e.origin)) return;
       const m = e.data;
       if (!m || typeof m !== 'object') return;
-      if (m.type === 'sso.token' && typeof m.token === 'string') mint(m.token, cfg);
-      else if (m.type === 'sso.logout') logout();
-    });
+      if (m.type === 'sso.token' && typeof m.token === 'string') {
+        bootstrapped = true;
+        loggedOut = false;
+        clearReadyTimer();
+        mint(m.token, cfg);
+      } else if (m.type === 'sso.logout') {
+        logout();
+      }
+    };
+    window.addEventListener('message', msgHandler);
+
+    if (visHandler && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', visHandler);
+      visHandler = null;
+    }
+    if (mode === 'iframe' && allowed.length && typeof document !== 'undefined') {
+      visHandler = () => {
+        if (document.hidden || loggedOut || minting || state === 'failed') return;
+        if (!sessionToken) {
+          if (hadSession) requestRefresh();
+          else if (!bootstrapped) postToParent({ type: 'sso.ready' }, cfg);
+        } else if (remainingMs() < 2 * 60 * 1000) {
+          requestRefresh();
+        }
+      };
+      document.addEventListener('visibilitychange', visHandler);
+    }
 
     if (frag.handoff) {
+      bootstrapped = true;
       mint(frag.handoff, cfg);
+    } else if (mode === 'iframe' && allowed.length) {
+      startBootstrap(cfg);
     } else if (mode === 'top' && allowed.length && account && cabinet) {
       relaunch(false);
     }
-    return { token, onChange, logout, relaunch, mode: () => mode, state: () => state, cabinetUrl, remainingMs };
+    return { token, onChange, logout, relaunch, requestRefresh, mode: () => mode, state: () => state, cabinetUrl, remainingMs };
   }
 
   window.Sso = {
-    init, token, onChange, logout, relaunch, cabinetUrl, remainingMs,
+    init, token, onChange, logout, relaunch, requestRefresh, cabinetUrl, remainingMs,
     mode: () => mode,
     state: () => state,
     account: () => account,

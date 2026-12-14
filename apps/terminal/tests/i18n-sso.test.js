@@ -206,3 +206,32 @@ test('адрес продления: маршрут кабинета, род с�
   assert.equal(u.searchParams.get('return'), 'https://terminal.example/?site=apex-ru');
   assert.equal(new URL(S.launchUrl('https://cab.example', null, 'x')).searchParams.has('account'), false);
 });
+
+test('api.js при 401 запрашивает обновление сессии через Sso.requestRefresh, а при 403/500 — нет', async (t) => {
+  const env = loadWidget(['api.js']);
+  t.after(env.cleanup);
+  const w = /** @type {any} */ (env.window);
+  let refreshes = 0;
+  w.TERMINAL_CONFIG = { cabinetOrigins: ['https://cab.example'] };
+  w.Sso = { token: () => 'live-tok', requestRefresh: () => { refreshes += 1; } };
+
+  let nextStatus = 401;
+  w.fetch = async () => ({ ok: false, status: nextStatus, json: async () => ({}) });
+
+  const api = w.Api.create();
+  await api.account();
+  assert.equal(api.tradingStatus(), 'no-session');
+  assert.equal(refreshes, 1, '401 на authedRead обязан попросить обновление токена');
+
+  nextStatus = 403;
+  await api.account();
+  assert.equal(refreshes, 1, '403 не должен запускать рефреш');
+
+  nextStatus = 500;
+  await api.account();
+  assert.equal(refreshes, 1, '500 не должен запускать рефреш');
+
+  nextStatus = 401;
+  await api.openDeal({ instrument: 1, side: 'buy', qty: 100 });
+  assert.equal(refreshes, 2, '401 на authedMutate тоже обязан попросить обновление токена');
+});
