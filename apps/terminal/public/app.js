@@ -1216,14 +1216,19 @@ function balanceRows() {
 
 const levText = (/** @type {number|null} */ lev) => (Number.isInteger(lev) && lev >= 1 ? `1:${lev}` : '—');
 function showDealLeverage() {
-  const el = document.getElementById('fLev');
-  if (el) el.textContent = levText(Tariff.leverageFor(lastAccount, META[selected]));
+  const txt = levText(Tariff.leverageFor(lastAccount, META[selected]));
+  const fEl = document.getElementById('fLev');
+  if (fEl) fEl.textContent = txt;
+  const mEl = document.getElementById('mLev');
+  if (mEl) mEl.textContent = txt;
 }
 function showLeverage(lev) {
-  const el = document.getElementById('mLev');
-  if (!el) return;
-  el.textContent = levText(lev);
-  showDealLeverage();
+  const eff = Tariff.leverageFor(lastAccount, META[selected]);
+  const txt = levText(eff ?? lev);
+  const mEl = document.getElementById('mLev');
+  if (mEl) mEl.textContent = txt;
+  const fEl = document.getElementById('fLev');
+  if (fEl) fEl.textContent = txt;
 }
 
 function blankMetrics() {

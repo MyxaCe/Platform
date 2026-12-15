@@ -355,7 +355,7 @@ test('?symbol переживает вход по handoff: фрагмент ст�
   assert.equal((await chosen(term.page)).row, '2');
 });
 
-test('плечо в панели сделки — по категории выбранного инструмента', async (t) => {
+test('плечо в шапке и панели сделки совпадают и отражают категорию выбранного инструмента', async (t) => {
   const term = await open(t, {
     tag: '-lev',
     routes: {
@@ -371,11 +371,15 @@ test('плечо в панели сделки — по категории выб
   }));
   const btc = await lev();
   assert.equal(btc.deal, '1:5', 'крипто — своё плечо');
-  assert.equal(btc.acct, '1:10', 'в шапке — базовое плечо счёта');
+  assert.equal(btc.acct, '1:5', 'в шапке — то же плечо активного инструмента');
   await pick(term, 3);
-  assert.equal((await lev()).deal, '1:100', 'форекс — своё плечо');
+  const fx = await lev();
+  assert.equal(fx.deal, '1:100', 'форекс — своё плечо');
+  assert.equal(fx.acct, '1:100', 'в шапке — плечо форекса');
   await pick(term, 4);
-  assert.equal((await lev()).deal, '1:10', 'категории нет в таблице — базовое');
+  const fb = await lev();
+  assert.equal(fb.deal, '1:10', 'категории нет в таблице — базовое');
+  assert.equal(fb.acct, '1:10', 'в шапке — базовое');
   assert.deepEqual(term.errors, []);
 });
 
