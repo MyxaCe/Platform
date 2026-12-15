@@ -46,13 +46,13 @@
     ZAR: 'za', INR: 'in', BRL: 'br', KRW: 'kr',
   };
 
-  /** @type {Record<string, { left: string, rightFlag: string, label: string, bg: string }>} */
+  /** @type {Record<string, { left: string, label: string, bg: string }>} */
   const COMMODITY_SPEC = {
-    XAU: { left: '/icons/commodities/xau.svg', rightFlag: 'us', label: 'Au', bg: '#b8860b' },
-    XAG: { left: '/icons/commodities/xag.svg', rightFlag: 'us', label: 'Ag', bg: '#7b8794' },
-    USOIL: { left: '/icons/commodities/oil.svg', rightFlag: 'us', label: 'O', bg: '#222a38' },
-    UKOIL: { left: '/icons/commodities/oil.svg', rightFlag: 'gb', label: 'O', bg: '#222a38' },
-    URALSUSD: { left: '/icons/commodities/oil.svg', rightFlag: 'ru', label: 'O', bg: '#222a38' },
+    XAU: { left: '/icons/commodities/xau.svg', label: 'Au', bg: '#b8860b' },
+    XAG: { left: '/icons/commodities/xag.svg', label: 'Ag', bg: '#7b8794' },
+    USOIL: { left: '/icons/commodities/oil.svg', label: 'O', bg: '#222a38' },
+    UKOIL: { left: '/icons/commodities/oil.svg', label: 'O', bg: '#222a38' },
+    URALSUSD: { left: '/icons/commodities/oil.svg', label: 'O', bg: '#222a38' },
   };
 
   /** Редкие ETF/тикеры без PNG в локальном наборе — сразу рисуем бейдж без лишнего 404. */
@@ -158,11 +158,10 @@
     const symUp = String((it && it.symbol) || '').toUpperCase();
     const comm = COMMODITY_SPEC[b] || COMMODITY_SPEC[symUp];
     if (comm) {
-      const qFlag = CURRENCY_FLAG[q] || comm.rightFlag;
       return {
         mode: 'flags',
         left: { src: comm.left, label: comm.label, bg: comm.bg, kind: 'commodity' },
-        right: { src: `/vendor/flags/${qFlag}.svg`, label: q ? q[0] : '$', bg: '#2a3548', kind: 'flag' },
+        right: null,
       };
     }
 
@@ -179,20 +178,18 @@
     if (cat === 'stocks' || cat === 'indices') {
       const slug = safeSlug(b);
       const stockSrc = MISSING_STOCK_LOGOS.has(b) ? null : `/icons/stocks/${slug}.png`;
-      const rf = CURRENCY_FLAG[q] || 'us';
       return {
         mode: 'flags',
         left: { src: stockSrc, label: b[0] || '?', bg: defaultBg, kind: 'stock' },
-        right: { src: `/vendor/flags/${rf}.svg`, label: q ? q[0] : '$', bg: '#2a3548', kind: 'flag' },
+        right: null,
       };
     }
 
-    // Крипта и остальные пары: монета слева + флаг валюты котировки справа (USD/USDT → флаг США)
-    const rf = CURRENCY_FLAG[q] || (q ? null : 'us');
+    // Крипта и остальные пары: только иконка монеты без флага справа
     return {
       mode: 'flags',
       left: { src: `/vendor/coins/${safeSlug(b)}.svg`, label: b[0] || '?', bg: defaultBg, kind: 'coin' },
-      right: rf ? { src: `/vendor/flags/${rf}.svg`, label: q ? q[0] : '$', bg: '#2a3548', kind: 'flag' } : null,
+      right: null,
     };
   }
 

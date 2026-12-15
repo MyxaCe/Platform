@@ -47,24 +47,24 @@ test('форекс, крипта, металлы, нефть и акции по�
 
   const cr = I.spec({ symbol: 'ADA-USDT', category: 'crypto' }, 'ADA', 'USDT');
   assert.equal(cr.left.src, '/vendor/coins/ada.svg');
-  assert.equal(cr.right.src, '/vendor/flags/us.svg');
+  assert.equal(cr.right, null, 'у крипты только иконка монеты без флага');
 
   const au = I.spec({ symbol: 'XAUUSD', category: 'metals' }, 'XAU', 'USD');
   assert.equal(au.left.src, '/icons/commodities/xau.svg');
-  assert.equal(au.right.src, '/vendor/flags/us.svg');
+  assert.equal(au.right, null, 'у металлов только своя иконка без флага');
 
   const oil = I.spec({ symbol: 'UKOIL', category: 'energy' }, 'UKOIL', '');
   assert.equal(oil.left.src, '/icons/commodities/oil.svg');
-  assert.equal(oil.right.src, '/vendor/flags/gb.svg');
+  assert.equal(oil.right, null, 'у сырья только своя иконка без флага');
 
   const aapl = I.spec({ symbol: 'AAPL', category: 'stocks' }, 'AAPL', 'USD');
   assert.equal(aapl.left.src, '/icons/stocks/aapl.png');
   assert.equal(aapl.left.kind, 'stock');
-  assert.equal(aapl.right.src, '/vendor/flags/us.svg');
+  assert.equal(aapl.right, null, 'у акций только логотип без флага');
 
   const etf = I.spec({ symbol: 'DIA', category: 'stocks' }, 'DIA', 'USD');
   assert.equal(etf.left.src, null, 'для ETF без PNG сразу рисуется бейдж без 404');
-  assert.equal(etf.right.src, '/vendor/flags/us.svg');
+  assert.equal(etf.right, null);
 });
 
 test('fail() запоминает битый URL и не рендерит повторно <img> на следующем тике', (t) => {
@@ -76,7 +76,7 @@ test('fail() запоминает битый URL и не рендерит пов
   I.fail('/icons/stocks/newco.png');
   const after = I.render({ symbol: 'NEWCO', category: 'stocks' }, 'NEWCO', 'USD');
   assert.ok(!after.includes('/icons/stocks/newco.png'));
-  assert.ok(after.includes('/vendor/flags/us.svg'));
+  assert.ok(after.includes('coinbadge'));
 });
 
 test('Watchlist рендерит двойные иконки в режиме ?icons=flags и классические по умолчанию', async (t) => {
