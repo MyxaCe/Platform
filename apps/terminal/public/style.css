@@ -113,8 +113,8 @@ html[lang="de"] .acct-warn, html[lang="de"] .volatile-warn, html[lang="de"] .acc
 .ih-pair { display: flex; align-items: center; gap: 8px; background: transparent; border: 0; color: var(--text); cursor: pointer;
   padding: 4px 8px 4px 4px; margin-left: -4px; border-radius: 4px; }
 .ih-pair:hover { background: var(--field-hover); }
-.ih-coin { width: 22px; height: 22px; position: relative; flex: 0 0 22px; }
-.ih-coin img { width: 22px; height: 22px; }
+.ih-coin { min-width: 22px; height: 22px; position: relative; flex: 0 0 auto; display: inline-flex; align-items: center; }
+.ih-coin > img { width: 22px; height: 22px; }
 .ih-sym { font-size: 16px; white-space: nowrap; } .ih-sym b { font-weight: 600; }
 .ih-caret { display: none; color: var(--muted); font-size: 11px; }
 .ih-price { display: flex; flex-direction: column; min-width: 120px; }

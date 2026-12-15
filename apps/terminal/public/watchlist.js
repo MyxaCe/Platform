@@ -110,7 +110,8 @@
     return h;
   }
 
-  function coinHtml(base) {
+  function coinHtml(it, base, quote) {
+    if (window.InstrumentIcons) return window.InstrumentIcons.render(it, base, quote);
     base = String(base || '?');
     return `<span class="coinwrap"><span class="coinbadge" style="background:hsl(${hue(base)} 52% 40%)">${base[0]}</span>` +
       `<img class="coin" src="/vendor/coins/${base.toLowerCase()}.svg" onerror="this.remove()" alt=""></span>`;
@@ -264,7 +265,7 @@
       el.title = it.name || '';
       el.innerHTML =
         `<span class="star ${favs.has(it.id) ? 'on' : ''}">${STAR}</span>` +
-        `<div class="sym">${coinHtml(base)}<span class="symtxt">${base}${quote ? `<small>/${quote}</small>` : ''}</span>${noteHtml(it)}</div>` +
+        `<div class="sym">${coinHtml(it, base, quote)}<span class="symtxt">${base}${quote ? `<small>/${quote}</small>` : ''}</span>${noteHtml(it)}</div>` +
         `<div class="num c-last ${known ? (up ? 'up' : 'down') : ''}">${it.last != null ? fmtPrice(it, it.last) : '—'}</div>` +
         `<div class="num chg c-change ${known ? (up ? 'up' : 'down') : ''}">${known ? change(it.change) : '—'}</div>` +
         `<div class="num sell c-sell">${it.bid != null ? fmtPrice(it, it.bid) : '—'}</div>` +

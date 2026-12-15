@@ -1,4 +1,5 @@
 window.TERMINAL_CONFIG = {
   brandUrl: "${BRAND_URL}",
-  cabinetOrigins: "${CABINET_ORIGIN}".split(/[\s,]+/).filter(Boolean)
+  cabinetOrigins: "${CABINET_ORIGIN}".split(/[\s,]+/).filter(Boolean),
+  instrumentIcons: "${INSTRUMENT_ICONS}" || "classic"
 };

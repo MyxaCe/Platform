@@ -403,9 +403,13 @@ function renderInstrumentHeader(it) {
   $('ihBase').textContent = base;
   $('ihQuote').textContent = '/' + (quote || '');
   const coin = $('ihCoin');
-  if (coin.dataset.base !== base) {
-    coin.dataset.base = base;
-    coin.innerHTML = `<img src="/vendor/coins/${base.toLowerCase()}.svg" alt="" onerror="this.remove()">`;
+  const iconMode = window.InstrumentIcons ? window.InstrumentIcons.mode() : 'classic';
+  const coinKey = `${it.id}:${base}:${quote}:${iconMode}`;
+  if (coin.dataset.base !== coinKey) {
+    coin.dataset.base = coinKey;
+    coin.innerHTML = window.InstrumentIcons
+      ? window.InstrumentIcons.render(it, base, quote, { size: 'lg' })
+      : `<img src="/vendor/coins/${base.toLowerCase()}.svg" alt="" onerror="this.remove()">`;
   }
   if (ihPrev.id !== it.id) ihPrev = { id: it.id, last: null, dir: '' };
   if (it.last != null && ihPrev.last != null && it.last !== ihPrev.last) ihPrev.dir = it.last > ihPrev.last ? 'up' : 'down';

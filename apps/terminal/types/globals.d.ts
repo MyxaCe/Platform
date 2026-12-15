@@ -3,6 +3,7 @@ interface TerminalConfig {
   site?: string;
   locale?: string;
   cabinetOrigins?: string[];
+  instrumentIcons?: string;
 }
 
 interface Window {
@@ -19,6 +20,7 @@ interface Window {
   Tariff?: any;
   Stops?: any;
   Market?: any;
+  InstrumentIcons?: any;
   Sizing?: any;
   Levels?: any;
   Indicators?: any;
@@ -45,6 +47,7 @@ declare const Rejection: any;
 declare const Tariff: any;
 declare const Stops: any;
 declare const Market: any;
+declare const InstrumentIcons: any;
 declare const Sizing: any;
 declare const Levels: any;
 declare const Indicators: any;
