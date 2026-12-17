@@ -213,9 +213,19 @@ async fn amend_position(
     }
     let req = match body {
         Ok(Json(r)) => r,
-        Err(rej) => return fail(StatusCode::BAD_REQUEST, "bad_request", Some(rej.body_text())),
+        Err(rej) => {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                Some(rej.body_text()),
+            )
+        }
     };
-    let op = match build_operator(&req.operator, &req.reason, &format!("admin-pos-amend:{pos_id}")) {
+    let op = match build_operator(
+        &req.operator,
+        &req.reason,
+        &format!("admin-pos-amend:{pos_id}"),
+    ) {
         Ok(o) => o,
         Err(r) => return *r,
     };
@@ -234,7 +244,12 @@ async fn amend_position(
 
     let target_inst_id = if let Some(id) = req.instrument_id {
         id
-    } else if let Some(sym) = req.symbol.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    } else if let Some(sym) = req
+        .symbol
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         match st
             .catalog_snapshot()
             .into_iter()
@@ -418,9 +433,19 @@ async fn close_position(
     }
     let req = match body {
         Ok(Json(r)) => r,
-        Err(rej) => return fail(StatusCode::BAD_REQUEST, "bad_request", Some(rej.body_text())),
+        Err(rej) => {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                Some(rej.body_text()),
+            )
+        }
     };
-    let op = match build_operator(&req.operator, &req.reason, &format!("admin-pos-close:{pos_id}")) {
+    let op = match build_operator(
+        &req.operator,
+        &req.reason,
+        &format!("admin-pos-close:{pos_id}"),
+    ) {
         Ok(o) => o,
         Err(r) => return *r,
     };
@@ -444,8 +469,20 @@ async fn close_position(
             let tick = st.tickers.lock().await.get(&cur.instrument).cloned();
             let px = match tick {
                 Some(t) => match cur.side {
-                    PosSide::Long => if t.bid > 0 { t.bid } else { t.last },
-                    PosSide::Short => if t.ask > 0 { t.ask } else { t.last },
+                    PosSide::Long => {
+                        if t.bid > 0 {
+                            t.bid
+                        } else {
+                            t.last
+                        }
+                    }
+                    PosSide::Short => {
+                        if t.ask > 0 {
+                            t.ask
+                        } else {
+                            t.last
+                        }
+                    }
                 },
                 None => match m.get(&cur.instrument).copied() {
                     Some(v) => v,
@@ -517,9 +554,19 @@ async fn void_position(
     }
     let req = match body {
         Ok(Json(r)) => r,
-        Err(rej) => return fail(StatusCode::BAD_REQUEST, "bad_request", Some(rej.body_text())),
+        Err(rej) => {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                Some(rej.body_text()),
+            )
+        }
     };
-    let op = match build_operator(&req.operator, &req.reason, &format!("admin-pos-void:{pos_id}")) {
+    let op = match build_operator(
+        &req.operator,
+        &req.reason,
+        &format!("admin-pos-void:{pos_id}"),
+    ) {
         Ok(o) => o,
         Err(r) => return *r,
     };
@@ -583,7 +630,13 @@ async fn restore_position(
     }
     let req = match body {
         Ok(Json(r)) => r,
-        Err(rej) => return fail(StatusCode::BAD_REQUEST, "bad_request", Some(rej.body_text())),
+        Err(rej) => {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                Some(rej.body_text()),
+            )
+        }
     };
     let pos_id = req.position.id;
     let op = match build_operator(
@@ -717,7 +770,9 @@ mod tests {
         ) -> Result<Option<UserId>, persistence::StoreError> {
             let g = self.ids.lock().unwrap();
             let key = (t.to_string(), sub.to_string(), kind);
-            Ok(g.iter().position(|x| x == &key).map(|i| UserId((i + 10) as u64)))
+            Ok(g.iter()
+                .position(|x| x == &key)
+                .map(|i| UserId((i + 10) as u64)))
         }
         async fn identity_of(
             &self,
@@ -733,7 +788,11 @@ mod tests {
         }
     }
 
-    async fn post_json(app: &Router, path: &str, body: serde_json::Value) -> (StatusCode, serde_json::Value) {
+    async fn post_json(
+        app: &Router,
+        path: &str,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
         let req = Request::builder()
             .method("POST")
             .uri(path)
@@ -800,8 +859,19 @@ mod tests {
         .unwrap();
         let m = marks(&st).await;
         let pos_id = with_account(&st, user, Origin::Client, |b| {
-            b.open(user, &m, 1, PosSide::Long, 1000, 5_000_000, 2, 5, None, None)
-                .map_err(crate::deal_error)
+            b.open(
+                user,
+                &m,
+                1,
+                PosSide::Long,
+                1000,
+                5_000_000,
+                2,
+                5,
+                None,
+                None,
+            )
+            .map_err(crate::deal_error)
         })
         .await
         .unwrap();

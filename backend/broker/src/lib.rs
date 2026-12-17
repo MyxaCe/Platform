@@ -1658,7 +1658,10 @@ impl Broker {
             .accounts
             .get_mut(&user)
             .ok_or(BrokerError::UnknownPosition)?;
-        let pos = a.positions.remove(&id).ok_or(BrokerError::UnknownPosition)?;
+        let pos = a
+            .positions
+            .remove(&id)
+            .ok_or(BrokerError::UnknownPosition)?;
         let refund = pos.fees.commission;
         a.balance += refund;
         a.log(EventKind::PositionVoided { id, refund });
