@@ -66,6 +66,7 @@ pub(crate) fn routes() -> Router<AppState> {
             post(set_fees),
         )
         .route("/internal/sites/:tenant/users/:sub/accounts", get(accounts))
+        .merge(crate::admin_positions::routes())
 }
 
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
@@ -950,6 +951,7 @@ async fn accounts(
                 let mark = m.get(&p.instrument).copied();
                 Some(serde_json::json!({
                     "id": p.id.to_string(),
+                    "instrument_id": p.instrument,
                     "symbol": bus::platform_symbol(&f),
                     "side": match p.side {
                         broker::PosSide::Long => "buy",
@@ -963,6 +965,9 @@ async fn accounts(
                     "stop_loss": p.sl.map(|sl| dec_num(sl, p.pd)),
                     "take_profit": p.tp.map(|tp| dec_num(tp, p.pd)),
                     "leverage": p.leverage,
+                    "price_decimals": p.pd,
+                    "qty_decimals": p.qd,
+                    "contract_size": f.contract_size,
                 }))
             })
             .collect();

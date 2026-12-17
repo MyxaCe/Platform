@@ -1,4 +1,5 @@
 pub mod bus;
+mod admin_positions;
 mod dec;
 pub mod exclusion;
 pub mod feed;
@@ -485,6 +486,8 @@ fn deal_error(e: broker::BrokerError) -> ApiErr {
         E::InvalidLeverage => err(StatusCode::BAD_REQUEST, "invalid_leverage"),
         E::InvalidFees => err(StatusCode::BAD_REQUEST, "invalid_fees"),
         E::NoConversionRate => err(StatusCode::SERVICE_UNAVAILABLE, "no_conversion_rate"),
+        E::InvalidParameters => err(StatusCode::BAD_REQUEST, "invalid_parameters"),
+        E::PositionAlreadyExists => err(StatusCode::CONFLICT, "position_already_exists"),
     }
 }
 

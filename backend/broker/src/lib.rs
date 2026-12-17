@@ -377,6 +377,8 @@ pub enum BrokerError {
     InvalidLeverage,
     InvalidFees,
     NoConversionRate,
+    InvalidParameters,
+    PositionAlreadyExists,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1517,6 +1519,202 @@ impl Broker {
         o.tp = tp;
         a.log(EventKind::PendingLevelsChanged { id, sl, tp });
         Ok(true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn admin_amend_position(
+        &mut self,
+        user: UserId,
+        id: u64,
+        instrument: u32,
+        side: PosSide,
+        qty: i64,
+        entry: i64,
+        pd: u8,
+        qd: u8,
+        sl: Option<i64>,
+        tp: Option<i64>,
+        leverage: i128,
+        conv: QuoteRate,
+    ) -> Result<(Position, Position), BrokerError> {
+        if qty <= 0 || entry <= 0 {
+            return Err(BrokerError::InvalidParameters);
+        }
+        if !(1..=MAX_LEVERAGE).contains(&leverage) {
+            return Err(BrokerError::InvalidLeverage);
+        }
+        if sl.is_some_and(|v| v <= 0) || tp.is_some_and(|v| v <= 0) {
+            return Err(BrokerError::InvalidParameters);
+        }
+        let a = self
+            .accounts
+            .get_mut(&user)
+            .ok_or(BrokerError::UnknownPosition)?;
+        let minor = a.minor();
+        let before = a
+            .positions
+            .get(&id)
+            .ok_or(BrokerError::UnknownPosition)?
+            .clone();
+        let margin = margin_for_at(entry, qty, pd, qd, leverage, minor, conv);
+        let p = a
+            .positions
+            .get_mut(&id)
+            .ok_or(BrokerError::UnknownPosition)?;
+        p.instrument = instrument;
+        p.side = side;
+        p.qty = qty;
+        p.entry = entry;
+        p.pd = pd;
+        p.qd = qd;
+        p.margin = margin;
+        p.sl = sl;
+        p.tp = tp;
+        p.leverage = leverage;
+        p.entry_rate = conv;
+        let after = p.clone();
+        a.log(EventKind::PositionAmended {
+            id,
+            instrument,
+            side,
+            qty,
+            entry,
+            pd,
+            qd,
+            margin,
+            sl,
+            tp,
+            lev: leverage,
+            conv,
+        });
+        Ok((before, after))
+    }
+
+    pub fn admin_close_position_at(
+        &mut self,
+        user: UserId,
+        id: u64,
+        exit: i64,
+        marks: &HashMap<u32, i64>,
+    ) -> Result<(Position, Cents, usize), BrokerError> {
+        if exit <= 0 {
+            return Err(BrokerError::InvalidParameters);
+        }
+        let rates = self.rate_of.clone();
+        let a = self
+            .accounts
+            .get_mut(&user)
+            .ok_or(BrokerError::UnknownPosition)?;
+        let minor = a.minor();
+        let pos = a
+            .positions
+            .get(&id)
+            .ok_or(BrokerError::UnknownPosition)?
+            .clone();
+        let conv = match &rates {
+            Some(f) => f(pos.instrument, Some(exit), marks).ok_or(BrokerError::NoConversionRate)?,
+            None => QuoteRate::ONE,
+        };
+        let pnl = realized_on_close_at(
+            pos.side, pos.entry, exit, pos.qty, pos.pd, pos.qd, minor, conv,
+        );
+        a.positions.remove(&id);
+        a.balance += pnl;
+        let closed_idx = a.closed.len();
+        a.closed.push(ClosedDeal {
+            instrument: pos.instrument,
+            side: pos.side,
+            qty: pos.qty,
+            entry: pos.entry,
+            exit,
+            pnl,
+            pd: pos.pd,
+            qd: pos.qd,
+            level: None,
+            across_gap: Some(false),
+            fees: DealFees {
+                commission: pos.fees.commission,
+                markup: pos.fees.markup,
+                market_exit: Some(exit),
+            },
+        });
+        a.log(EventKind::PositionClosed {
+            id,
+            exit,
+            cause: CloseCause::Command,
+            level: None,
+            across_gap: false,
+            conv,
+        });
+        Ok((pos, pnl, closed_idx))
+    }
+
+    pub fn admin_void_position(
+        &mut self,
+        user: UserId,
+        id: u64,
+    ) -> Result<(Position, Cents), BrokerError> {
+        let a = self
+            .accounts
+            .get_mut(&user)
+            .ok_or(BrokerError::UnknownPosition)?;
+        let pos = a.positions.remove(&id).ok_or(BrokerError::UnknownPosition)?;
+        let refund = pos.fees.commission;
+        a.balance += refund;
+        a.log(EventKind::PositionVoided { id, refund });
+        Ok((pos, refund))
+    }
+
+    pub fn admin_restore_position(
+        &mut self,
+        user: UserId,
+        pos: Position,
+        balance_delta: Cents,
+        remove_closed_idx: Option<usize>,
+    ) -> Result<Position, BrokerError> {
+        if pos.qty <= 0 || pos.entry <= 0 {
+            return Err(BrokerError::InvalidParameters);
+        }
+        if !(1..=MAX_LEVERAGE).contains(&pos.leverage) {
+            return Err(BrokerError::InvalidLeverage);
+        }
+        let a = self
+            .accounts
+            .get_mut(&user)
+            .ok_or(BrokerError::UnknownPosition)?;
+        if a.positions.contains_key(&pos.id) {
+            return Err(BrokerError::PositionAlreadyExists);
+        }
+        if let Some(idx) = remove_closed_idx {
+            if idx < a.closed.len() {
+                a.closed.remove(idx);
+            }
+        }
+        a.next_id = a.next_id.max(pos.id);
+        a.balance += balance_delta;
+        let restored = pos.clone();
+        a.positions.insert(pos.id, pos.clone());
+        a.log(EventKind::PositionRestored {
+            id: pos.id,
+            instrument: pos.instrument,
+            side: pos.side,
+            qty: pos.qty,
+            entry: pos.entry,
+            pd: pos.pd,
+            qd: pos.qd,
+            margin: pos.margin,
+            sl: pos.sl,
+            tp: pos.tp,
+            lev: pos.leverage,
+            conv: pos.entry_rate,
+            commission: pos.fees.commission,
+            markup: pos.fees.markup,
+            markup_bps: pos.fees.markup_bps,
+            commission_bps: pos.fees.commission_bps,
+            balance_delta,
+            remove_closed_idx,
+        });
+        Ok(restored)
     }
 
     pub fn check(&mut self, marks: &HashMap<u32, i64>, across_gap: bool) -> Vec<UserId> {

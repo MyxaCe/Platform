@@ -665,13 +665,21 @@ impl Persistence for PgStore {
             .map_err(db)?;
         }
 
-        let have: i64 = sqlx::query("SELECT count(*) AS n FROM closed_deals WHERE user_id = $1")
+        let have: usize = sqlx::query("SELECT count(*) AS n FROM closed_deals WHERE user_id = $1")
             .bind(id_db)
             .fetch_one(&mut *tx)
             .await
             .map_err(db)?
-            .get("n");
-        for (i, d) in snap.closed.iter().enumerate().skip(have as usize) {
+            .get::<i64, _>("n") as usize;
+        if snap.closed.len() < have {
+            sqlx::query("DELETE FROM closed_deals WHERE user_id = $1")
+                .bind(id_db)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+        }
+        let skip = if snap.closed.len() < have { 0 } else { have };
+        for (i, d) in snap.closed.iter().enumerate().skip(skip) {
             sqlx::query(
                 "INSERT INTO closed_deals (user_id, idx, instrument, side, qty, entry, exit, pnl, pd, qd, level, across_gap, commission, markup, market_exit)
                  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) ON CONFLICT (user_id, idx) DO NOTHING",

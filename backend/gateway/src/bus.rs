@@ -215,6 +215,9 @@ pub fn envelopes_for(
                 | EventKind::PositionClosed { .. }
                 | EventKind::PendingTriggered { .. }
                 | EventKind::PositionLevelsChanged { .. }
+                | EventKind::PositionAmended { .. }
+                | EventKind::PositionVoided { .. }
+                | EventKind::PositionRestored { .. }
         )
     });
 
@@ -277,6 +280,9 @@ fn balance_reason(
                 | EventKind::PositionClosed { .. }
                 | EventKind::PendingTriggered { .. }
                 | EventKind::PositionLevelsChanged { .. }
+                | EventKind::PositionAmended { .. }
+                | EventKind::PositionVoided { .. }
+                | EventKind::PositionRestored { .. }
         )
     }) {
         return Some("trade");

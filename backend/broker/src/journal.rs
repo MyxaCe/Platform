@@ -206,6 +206,44 @@ pub enum EventKind {
         sl: Option<i64>,
         tp: Option<i64>,
     },
+    PositionAmended {
+        id: u64,
+        instrument: u32,
+        side: PosSide,
+        qty: i64,
+        entry: i64,
+        pd: u8,
+        qd: u8,
+        margin: Cents,
+        sl: Option<i64>,
+        tp: Option<i64>,
+        lev: i128,
+        conv: QuoteRate,
+    },
+    PositionVoided {
+        id: u64,
+        refund: Cents,
+    },
+    PositionRestored {
+        id: u64,
+        instrument: u32,
+        side: PosSide,
+        qty: i64,
+        entry: i64,
+        pd: u8,
+        qd: u8,
+        margin: Cents,
+        sl: Option<i64>,
+        tp: Option<i64>,
+        lev: i128,
+        conv: QuoteRate,
+        commission: Cents,
+        markup: Cents,
+        markup_bps: i64,
+        commission_bps: i64,
+        balance_delta: Cents,
+        remove_closed_idx: Option<usize>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,7 +285,10 @@ impl EventKind {
             | EventKind::MarkupApplied { .. }
             | EventKind::CommissionCharged { .. }
             | EventKind::PositionLevelsChanged { .. }
-            | EventKind::PendingLevelsChanged { .. } => true,
+            | EventKind::PendingLevelsChanged { .. }
+            | EventKind::PositionAmended { .. }
+            | EventKind::PositionVoided { .. }
+            | EventKind::PositionRestored { .. } => true,
             EventKind::HistoryExcludedFromReporting { .. } => false,
         }
     }
@@ -577,6 +618,80 @@ impl EventKind {
             EventKind::PendingLevelsChanged { id, sl, tp } => {
                 format!("pending_levels_changed id={id} sl={} tp={}", opt(*sl), opt(*tp))
             }
+            EventKind::PositionAmended {
+                id,
+                instrument,
+                side,
+                qty,
+                entry,
+                pd,
+                qd,
+                margin,
+                sl,
+                tp,
+                lev,
+                conv,
+            } => format!(
+                "position_amended id={id} instrument={instrument} side={} qty={qty} entry={entry} pd={pd} qd={qd} margin={margin} sl={} tp={} lev={lev}{}",
+                side_tag(*side),
+                opt(*sl),
+                opt(*tp),
+                conv_suffix(*conv)
+            ),
+            EventKind::PositionVoided { id, refund } => {
+                if *refund == 0 {
+                    format!("position_voided id={id}")
+                } else {
+                    format!("position_voided id={id} refund={refund}")
+                }
+            }
+            EventKind::PositionRestored {
+                id,
+                instrument,
+                side,
+                qty,
+                entry,
+                pd,
+                qd,
+                margin,
+                sl,
+                tp,
+                lev,
+                conv,
+                commission,
+                markup,
+                markup_bps,
+                commission_bps,
+                balance_delta,
+                remove_closed_idx,
+            } => {
+                let mut s = format!(
+                    "position_restored id={id} instrument={instrument} side={} qty={qty} entry={entry} pd={pd} qd={qd} margin={margin} sl={} tp={} lev={lev}{}",
+                    side_tag(*side),
+                    opt(*sl),
+                    opt(*tp),
+                    conv_suffix(*conv)
+                );
+                if *commission != 0 {
+                    let _ = write!(s, " commission={commission}");
+                }
+                if *markup != 0 {
+                    let _ = write!(s, " markup={markup}");
+                }
+                if *markup_bps != 0 {
+                    let _ = write!(s, " markup_bps={markup_bps}");
+                }
+                if *commission_bps != 0 {
+                    let _ = write!(s, " commission_bps={commission_bps}");
+                }
+                if *balance_delta != 0 {
+                    let _ = write!(s, " balance_delta={balance_delta}");
+                }
+                if let Some(idx) = remove_closed_idx {
+                    let _ = write!(s, " remove_closed_idx={idx}");
+                }
+                s
+            }
         }
     }
 
@@ -749,6 +864,77 @@ impl EventKind {
                     EventKind::PositionLevelsChanged { id, sl, tp }
                 } else {
                     EventKind::PendingLevelsChanged { id, sl, tp }
+                }
+            }
+            "position_amended" => EventKind::PositionAmended {
+                id: num(&f, "id")?,
+                instrument: num(&f, "instrument")?,
+                side: side_of(&f, "side")?,
+                qty: num(&f, "qty")?,
+                entry: num(&f, "entry")?,
+                pd: num(&f, "pd")?,
+                qd: num(&f, "qd")?,
+                margin: num(&f, "margin")?,
+                sl: num_opt(&f, "sl")?,
+                tp: num_opt(&f, "tp")?,
+                lev: num(&f, "lev")?,
+                conv: conv_added_later(&f)?,
+            },
+            "position_voided" => {
+                let refund = match f.iter().find(|(k, _)| *k == "refund") {
+                    None => 0,
+                    Some((_, v)) => v
+                        .parse::<Cents>()
+                        .map_err(|_| BadRecord("поле записи не число"))?,
+                };
+                EventKind::PositionVoided {
+                    id: num(&f, "id")?,
+                    refund,
+                }
+            }
+            "position_restored" => {
+                let opt_cents = |key: &str| -> Result<Cents, BadRecord> {
+                    match f.iter().find(|(k, _)| *k == key) {
+                        None => Ok(0),
+                        Some((_, v)) => v
+                            .parse::<Cents>()
+                            .map_err(|_| BadRecord("поле записи не число")),
+                    }
+                };
+                let opt_i64 = |key: &str| -> Result<i64, BadRecord> {
+                    match f.iter().find(|(k, _)| *k == key) {
+                        None => Ok(0),
+                        Some((_, v)) => v
+                            .parse::<i64>()
+                            .map_err(|_| BadRecord("поле записи не число")),
+                    }
+                };
+                let remove_closed_idx = match f.iter().find(|(k, _)| *k == "remove_closed_idx") {
+                    None => None,
+                    Some((_, v)) => Some(
+                        v.parse::<usize>()
+                            .map_err(|_| BadRecord("поле записи не число"))?,
+                    ),
+                };
+                EventKind::PositionRestored {
+                    id: num(&f, "id")?,
+                    instrument: num(&f, "instrument")?,
+                    side: side_of(&f, "side")?,
+                    qty: num(&f, "qty")?,
+                    entry: num(&f, "entry")?,
+                    pd: num(&f, "pd")?,
+                    qd: num(&f, "qd")?,
+                    margin: num(&f, "margin")?,
+                    sl: num_opt(&f, "sl")?,
+                    tp: num_opt(&f, "tp")?,
+                    lev: num(&f, "lev")?,
+                    conv: conv_added_later(&f)?,
+                    commission: opt_cents("commission")?,
+                    markup: opt_cents("markup")?,
+                    markup_bps: opt_i64("markup_bps")?,
+                    commission_bps: opt_i64("commission_bps")?,
+                    balance_delta: opt_cents("balance_delta")?,
+                    remove_closed_idx,
                 }
             }
             _ => return Err(BadRecord("неизвестный вид события")),
@@ -1123,6 +1309,94 @@ impl ReplayState {
                 };
                 p.sl = *sl;
                 p.tp = *tp;
+            }
+            EventKind::PositionAmended {
+                id,
+                instrument,
+                side,
+                qty,
+                entry,
+                pd,
+                qd,
+                margin,
+                sl,
+                tp,
+                lev,
+                conv,
+            } => {
+                let Some(p) = self.pos_mut(*id) else {
+                    self.orphans.push(*id);
+                    return;
+                };
+                p.instrument = *instrument;
+                p.side = *side;
+                p.qty = *qty;
+                p.entry = *entry;
+                p.pd = *pd;
+                p.qd = *qd;
+                p.margin = *margin;
+                p.sl = *sl;
+                p.tp = *tp;
+                p.leverage = *lev;
+                p.entry_rate = *conv;
+            }
+            EventKind::PositionVoided { id, refund } => {
+                let before = self.positions.len();
+                self.positions.retain(|p| p.id != *id);
+                if self.positions.len() == before {
+                    self.orphans.push(*id);
+                    return;
+                }
+                self.balance += *refund;
+            }
+            EventKind::PositionRestored {
+                id,
+                instrument,
+                side,
+                qty,
+                entry,
+                pd,
+                qd,
+                margin,
+                sl,
+                tp,
+                lev,
+                conv,
+                commission,
+                markup,
+                markup_bps,
+                commission_bps,
+                balance_delta,
+                remove_closed_idx,
+            } => {
+                self.next_id = self.next_id.max(*id);
+                self.balance += *balance_delta;
+                if let Some(idx) = remove_closed_idx {
+                    if *idx < self.closed.len() {
+                        self.closed.remove(*idx);
+                    }
+                }
+                self.positions.retain(|p| p.id != *id);
+                self.positions.push(Position {
+                    id: *id,
+                    instrument: *instrument,
+                    side: *side,
+                    qty: *qty,
+                    entry: *entry,
+                    pd: *pd,
+                    qd: *qd,
+                    margin: *margin,
+                    sl: *sl,
+                    tp: *tp,
+                    leverage: *lev,
+                    fees: PositionFees {
+                        markup_bps: *markup_bps,
+                        commission_bps: *commission_bps,
+                        commission: *commission,
+                        markup: *markup,
+                    },
+                    entry_rate: *conv,
+                });
             }
             EventKind::PendingLevelsChanged { id, sl, tp } => {
                 let Some(o) = self.pendings.iter_mut().find(|o| o.id == *id) else {
